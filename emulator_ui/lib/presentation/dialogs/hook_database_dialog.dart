@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:emulator_orchestrator/data/database/artifact_database.dart';
 import 'package:emulator_orchestrator/data/models/target_arch.dart';
-import 'package:emulator_orchestrator/services/quality/hook_test_harness.dart';
 import 'package:emulator_orchestrator/services/hooks/starter_template.dart';
+import 'package:emulator_orchestrator/services/quality/hook_test_harness.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -927,7 +927,10 @@ class _LeftPane extends StatelessWidget {
                       artifact: a,
                       selected: selected,
                       isDefault: isDefault(a),
-                      label: hookLabel(a.artifactData),
+                      // The authoritative name wins; the code-derived
+                      // label is only the fallback for nameless
+                      // artifacts (see _hookLabel's doc).
+                      label: a.name ?? hookLabel(a.artifactData),
                       arch: archFromBody(a.artifactData),
                       overrideUses: overrideUseCount(a.id),
                       onTap: () => onSelect(a),
@@ -965,13 +968,6 @@ class _ArtifactRow extends StatelessWidget {
     final bg = selected
         ? AppTheme.accent.withValues(alpha: 0.15)
         : Colors.transparent;
-    final subtitleParts = <String>[
-      if (artifact.name != null) artifact.name!,
-      if (artifact.targetSymbolName != null)
-        'Replacement for ${artifact.targetSymbolName}',
-      if (overrideUses > 0)
-        '$overrideUses active override${overrideUses == 1 ? '' : 's'}',
-    ];
     return Material(
       color: bg,
       child: InkWell(
@@ -1000,23 +996,11 @@ class _ArtifactRow extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      label,
-                      style: const TextStyle(
-                          color: AppTheme.textPrimary, fontSize: 12),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitleParts.join('  ·  '),
-                      style: const TextStyle(
-                          color: AppTheme.textMuted, fontSize: 10),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
+                child: Text(
+                  label,
+                  style: const TextStyle(
+                      color: AppTheme.textPrimary, fontSize: 12),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               if (arch.isNotEmpty)
@@ -1150,7 +1134,7 @@ class _RightPane extends StatelessWidget {
         children: [
           _ViewingHeader(
             artifact: s,
-            label: hookLabel(s.artifactData),
+            label: s.name ?? hookLabel(s.artifactData),
             arch: archFromBody(s.artifactData),
             overrideUses: overrideUseCount(s.id),
             isDefault: isDef,
