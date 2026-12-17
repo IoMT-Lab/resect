@@ -604,10 +604,10 @@ packages:
     dependency: transitive
     description:
       name: resect_hooks
-      sha256: "62207d7bf24f7a4a77cd7da2430caaf9afc48d0def452b74ea5206599d747fd2"
+      sha256: e6db62ce172c2367403f861be26a6bdbea92d4f5c97495abf4f978c23be698fb
       url: "https://nexus.medmakers.io/repository/pub/"
     source: hosted
-    version: "1.6.0"
+    version: "1.6.1"
   resect_signatures:
     dependency: transitive
     description:
