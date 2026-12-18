@@ -1,100 +1,63 @@
-import 'dart:async';
-import 'dart:convert';
-
-import 'package:emulator_orchestrator/orchestrator/comms/comms_link_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/theme.dart';
+import '../../../providers/uart_terminal_buffer.dart';
 
 /// Live view of one peripheral's byte traffic, with a line to type into.
 ///
 /// This is the half of comms that was missing: the project could declare a
 /// UART and Renode could open a terminal for it, but nothing in Resect was in
 /// the byte path, so there was no way to see what the firmware printed or to
-/// answer it. Output is whatever the firmware emits; input goes straight back
-/// down the same socket.
+/// answer it.
 ///
-/// Decoding is permissive on purpose. A UART carries bytes, not text, and
-/// firmware emits partial lines, control characters and occasional garbage
-/// during boot — a strict decode would throw on exactly the output a person
-/// most wants to see.
+/// The widget is a view over a [UartTerminalBuffer] and owns no scrollback of
+/// its own. That split exists because the buffer has to outlive the
+/// connection — the synthesizer resets Renode every iteration, which takes the
+/// socket terminal with it — and because it makes the terminal renderable
+/// without real IO, which a widget test's fake clock cannot drive.
 class PeripheralTerminal extends StatefulWidget {
   const PeripheralTerminal({
-    required this.link,
+    required this.buffer,
     super.key,
-    this.maxLines = 500,
+    this.outputHeight,
   });
 
-  final PeripheralLink link;
+  final UartTerminalBuffer buffer;
 
-  /// Lines retained. The view is a window on a stream, not a log.
-  final int maxLines;
+  /// Fixed height for the output area, for callers that place this inside an
+  /// unbounded scroller — the Comms tab puts one per peripheral in a
+  /// `ListView`, where filling is meaningless. Null means fill the space the
+  /// parent gives, which is what a full-height rail wants.
+  final double? outputHeight;
 
   @override
   State<PeripheralTerminal> createState() => _PeripheralTerminalState();
 }
 
 class _PeripheralTerminalState extends State<PeripheralTerminal> {
-  final _lines = <_TerminalLine>[];
   final _scroll = ScrollController();
   final _input = TextEditingController();
   final _focus = FocusNode();
-  final _partial = StringBuffer();
-
-  StreamSubscription<List<int>>? _rx;
-  StreamSubscription<List<int>>? _tx;
 
   @override
   void initState() {
     super.initState();
-    _subscribe();
+    widget.buffer.addListener(_onBuffer);
   }
 
   @override
   void didUpdateWidget(PeripheralTerminal old) {
     super.didUpdateWidget(old);
-    if (old.link != widget.link) {
-      _rx?.cancel();
-      _tx?.cancel();
-      _lines.clear();
-      _partial.clear();
-      _subscribe();
+    if (old.buffer != widget.buffer) {
+      old.buffer.removeListener(_onBuffer);
+      widget.buffer.addListener(_onBuffer);
     }
   }
 
-  void _subscribe() {
-    _rx = widget.link.bytes.listen(_onOutput);
-    _tx = widget.link.sent.listen((data) {
-      // The firmware's driver decides whether to echo; most do not. Showing
-      // what was sent is what makes the exchange readable.
-      final text = utf8.decode(data, allowMalformed: true).trim();
-      if (text.isNotEmpty) _append(_TerminalLine(text, sent: true));
-    });
-  }
-
-  void _onOutput(List<int> data) {
-    _partial.write(utf8.decode(data, allowMalformed: true));
-    final text = _partial.toString();
-    final parts = text.split('\n');
-    // The tail is whatever has arrived since the last newline — not a
-    // complete line yet, so hold it rather than rendering a torn one.
-    _partial
-      ..clear()
-      ..write(parts.removeLast());
-    for (final p in parts) {
-      _append(_TerminalLine(p.replaceAll('\r', '')));
-    }
-  }
-
-  void _append(_TerminalLine line) {
+  void _onBuffer() {
     if (!mounted) return;
-    setState(() {
-      _lines.add(line);
-      if (_lines.length > widget.maxLines) {
-        _lines.removeRange(0, _lines.length - widget.maxLines);
-      }
-    });
+    setState(() {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
         _scroll.jumpTo(_scroll.position.maxScrollExtent);
@@ -105,26 +68,31 @@ class _PeripheralTerminalState extends State<PeripheralTerminal> {
   void _send() {
     final text = _input.text;
     if (text.isEmpty) return;
-    // CRLF: the common firmware line reader accepts either, and sending both
-    // avoids a command sitting unterminated on a reader that wants CR.
-    widget.link.writeString('$text\r\n');
+    widget.buffer.send(text);
     _input.clear();
     _focus.requestFocus();
   }
 
   @override
   void dispose() {
-    _rx?.cancel();
-    _tx?.cancel();
+    widget.buffer.removeListener(_onBuffer);
     _scroll.dispose();
     _input.dispose();
     _focus.dispose();
     super.dispose();
   }
 
+  Widget _sized(Widget child) => widget.outputHeight == null
+      ? Expanded(child: child)
+      : SizedBox(height: widget.outputHeight, child: child);
+
   @override
   Widget build(BuildContext context) {
-    final connected = widget.link.isConnected;
+    final buffer = widget.buffer;
+    final connected = buffer.isConnected;
+    final lines = buffer.lines;
+    final port = buffer.port;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -134,63 +102,76 @@ class _PeripheralTerminalState extends State<PeripheralTerminal> {
               width: 8,
               height: 8,
               decoration: BoxDecoration(
-                color: connected
-                    ? const Color(0xFF66BB6A)
-                    : AppTheme.textDisabled,
+                color:
+                    connected ? const Color(0xFF66BB6A) : AppTheme.textDisabled,
                 shape: BoxShape.circle,
               ),
             ),
             const SizedBox(width: 8),
-            Text(
-              '${widget.link.peripheral} · tcp :${widget.link.port}',
-              style: const TextStyle(
-                  color: AppTheme.textPrimary, fontSize: 11, letterSpacing: 1),
+            Expanded(
+              child: Text(
+                port == null
+                    ? buffer.peripheral
+                    : '${buffer.peripheral} · tcp :${port.port}',
+                style: const TextStyle(
+                    color: AppTheme.textPrimary,
+                    fontSize: 11,
+                    letterSpacing: 1),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-            const Spacer(),
-            if (_lines.isNotEmpty)
+            if (lines.isNotEmpty)
               TextButton(
-                onPressed: () => setState(_lines.clear),
+                onPressed: buffer.clear,
                 child: const Text('Clear',
                     style: TextStyle(color: AppTheme.textMuted, fontSize: 11)),
               ),
           ],
         ),
         const SizedBox(height: 6),
-        Container(
-          height: 220,
+        _sized(Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
             color: AppTheme.bgCanvas,
             borderRadius: BorderRadius.circular(4),
             border: Border.all(color: AppTheme.border),
           ),
-          child: _lines.isEmpty
-              ? const Center(
+          child: lines.isEmpty
+              ? Center(
                   child: Text(
-                    'No traffic yet.',
-                    style:
-                        TextStyle(color: AppTheme.textMuted, fontSize: 11),
+                    connected
+                        ? 'No traffic yet.'
+                        : 'Not connected. The terminal opens when a run '
+                            'starts — the endpoint only exists while the '
+                            'machine is up.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        color: AppTheme.textMuted, fontSize: 11, height: 1.4),
                   ),
                 )
               : ListView.builder(
                   controller: _scroll,
-                  itemCount: _lines.length,
+                  itemCount: lines.length,
                   itemBuilder: (context, i) {
-                    final line = _lines[i];
+                    final line = lines[i];
                     return Text(
                       line.sent ? '> ${line.text}' : line.text,
                       style: TextStyle(
-                        color: line.sent
-                            ? const Color(0xFF7FB3FF)
-                            : AppTheme.textPrimary,
+                        color: line.notice
+                            ? AppTheme.textMuted
+                            : line.sent
+                                ? const Color(0xFF7FB3FF)
+                                : AppTheme.textPrimary,
                         fontSize: 11,
                         fontFamily: 'monospace',
+                        fontStyle:
+                            line.notice ? FontStyle.italic : FontStyle.normal,
                         height: 1.5,
                       ),
                     );
                   },
                 ),
-        ),
+        )),
         const SizedBox(height: 8),
         Row(
           children: [
@@ -214,11 +195,10 @@ class _PeripheralTerminalState extends State<PeripheralTerminal> {
                       fontFamily: 'monospace'),
                   decoration: InputDecoration(
                     isDense: true,
-                    hintText: connected
-                        ? 'Type and press Enter'
-                        : 'Not connected',
-                    hintStyle: const TextStyle(
-                        color: AppTheme.textMuted, fontSize: 12),
+                    hintText:
+                        connected ? 'Type and press Enter' : 'Not connected',
+                    hintStyle:
+                        const TextStyle(color: AppTheme.textMuted, fontSize: 12),
                     contentPadding: const EdgeInsets.symmetric(
                         horizontal: 10, vertical: 10),
                     border: const OutlineInputBorder(),
@@ -237,10 +217,4 @@ class _PeripheralTerminalState extends State<PeripheralTerminal> {
       ],
     );
   }
-}
-
-class _TerminalLine {
-  const _TerminalLine(this.text, {this.sent = false});
-  final String text;
-  final bool sent;
 }

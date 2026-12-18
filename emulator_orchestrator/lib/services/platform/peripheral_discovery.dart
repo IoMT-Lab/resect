@@ -133,17 +133,53 @@ class PeripheralDiscovery {
 PeripheralInstance withEndpoint(
   PeripheralInstance peripheral, {
   required Map<CommsClass, CommsProtocolConfig> configs,
+  Set<int> takenPorts = const {},
 }) {
   if (peripheral.endpoint != null) return peripheral;
   if (protocolOfType(peripheral.type) != CommsClass.uart) return peripheral;
   const protocol = CommsClass.uart;
-  final port = configs[protocol]?.port ?? defaultPort(protocol);
+  final base = configs[protocol]?.port ?? defaultPort(protocol);
   return peripheral.copyWith(
     endpoint: SocketBridgeEndpoint(
-      port: port,
+      port: _freePort(base, takenPorts),
       bridgeName: '${peripheral.name}_term',
     ),
   );
+}
+
+/// The configured port, or the next one up if it is already spoken for.
+///
+/// Every UART used to get the configured port verbatim, so a platform with
+/// two of them produced two peripherals bound to the same port and
+/// `deriveEndpointCommands` refused to render it at all — a two-UART board
+/// could not be materialized. The configured value is the base; the rest
+/// follow it.
+int _freePort(int base, Set<int> taken) {
+  var port = base;
+  while (taken.contains(port)) {
+    port++;
+  }
+  return port;
+}
+
+/// Gives each of [peripherals] an endpoint, keeping their ports distinct and
+/// clear of any the platform already uses.
+List<PeripheralInstance> withEndpoints(
+  Iterable<PeripheralInstance> peripherals, {
+  required Map<CommsClass, CommsProtocolConfig> configs,
+  PlatformSpec? existing,
+}) {
+  final taken = <int>{
+    for (final p in existing?.peripherals ?? const <PeripheralInstance>[])
+      if (p.endpoint case final SocketBridgeEndpoint e) e.port,
+  };
+  final out = <PeripheralInstance>[];
+  for (final p in peripherals) {
+    final withIt = withEndpoint(p, configs: configs, takenPorts: taken);
+    if (withIt.endpoint case final SocketBridgeEndpoint e) taken.add(e.port);
+    out.add(withIt);
+  }
+  return out;
 }
 
 /// Adds [peripherals] to [platform], refusing any name the base `.repl` or an

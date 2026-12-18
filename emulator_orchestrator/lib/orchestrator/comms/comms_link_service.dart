@@ -17,18 +17,53 @@ class LinkUnavailableException implements Exception {
       'LinkUnavailableException($peripheral on tcp/$port: $detail)';
 }
 
+/// What a terminal needs from the far end of a peripheral's endpoint.
+///
+/// [PeripheralLink] is the only production implementation, but its
+/// constructor is private and takes a connected socket, so without this
+/// interface nothing could render a terminal without standing up real IO —
+/// which does not work under a widget test's fake clock.
+abstract class TerminalPort {
+  String get peripheral;
+  int get port;
+  bool get isConnected;
+
+  /// Bytes the firmware emitted.
+  Stream<List<int>> get bytes;
+
+  /// Bytes sent to the firmware, so a view can echo what was typed.
+  Stream<List<int>> get sent;
+
+  void writeString(String s);
+}
+
 /// One live connection between a modeled peripheral and a host-side device.
-class PeripheralLink {
-  PeripheralLink._(this.peripheral, this.port, this._client, this._handler) {
-    _sub = _client.bytes.listen((data) async {
-      final reply = await _handler.onBytes(Uint8List.fromList(data));
-      if (reply.isNotEmpty && !_closed) _client.write(reply);
-    });
+class PeripheralLink implements TerminalPort {
+  PeripheralLink._(this.peripheral, this.port, this._client, this._handler,
+      {void Function()? onClosed}) {
+    _sub = _client.bytes.listen(
+      (data) async {
+        final reply = await _handler.onBytes(Uint8List.fromList(data));
+        if (reply.isNotEmpty && !_closed) _client.write(reply);
+      },
+      // The far end can go away without anyone calling close() — Renode is
+      // reset, or the run ends and the socket terminal disappears. UartClient
+      // closes its controllers when the socket does, so the stream ending is
+      // the signal. Without this, isConnected kept reporting true for a link
+      // to nothing, and a UI dot driven by it was simply wrong.
+      onDone: () {
+        if (_closed) return;
+        _closed = true;
+        onClosed?.call();
+      },
+    );
   }
 
   /// The `.repl` name of the peripheral this is attached to.
+  @override
   final String peripheral;
 
+  @override
   final int port;
   final UartClient _client;
   final DeviceHandler _handler;
@@ -36,14 +71,17 @@ class PeripheralLink {
   var _closed = false;
 
   /// Real state, not a configuration flag: true while the socket is open.
+  @override
   bool get isConnected => !_closed;
 
   /// Everything the firmware has emitted, for a UI that wants to show traffic
   /// rather than assert that traffic is happening.
+  @override
   Stream<List<int>> get bytes => _client.bytes;
 
   /// Bytes sent *to* the firmware, so a terminal can echo what was typed —
   /// the firmware's own driver decides whether to echo, and most do not.
+  @override
   Stream<List<int>> get sent => _sentController.stream;
 
   final _sentController = StreamController<List<int>>.broadcast();
@@ -60,6 +98,7 @@ class PeripheralLink {
     _sentController.add(data);
   }
 
+  @override
   void writeString(String s) => write(utf8.encode(s));
 
   Future<void> close() async {
@@ -82,6 +121,21 @@ class PeripheralLink {
 /// express.
 class CommsLinkService {
   final Map<String, PeripheralLink> _links = {};
+  final _changes = StreamController<List<PeripheralLink>>.broadcast();
+
+  /// Emits the current set of links whenever one is attached, detached, or
+  /// drops on its own.
+  ///
+  /// The service is a mutable object, so anything holding it has no way to
+  /// know when its contents change. A UI pane built on it rendered whatever
+  /// was true the last time it happened to rebuild for some other reason —
+  /// which meant a terminal that should appear when a run starts did not, and
+  /// a connected indicator kept showing a link that had already dropped.
+  Stream<List<PeripheralLink>> get changes => _changes.stream;
+
+  void _notify() {
+    if (!_changes.isClosed) _changes.add(links.toList(growable: false));
+  }
 
   /// Whether a host-side device is attached to [peripheral] right now.
   ///
@@ -113,14 +167,18 @@ class CommsLinkService {
     } on UartConnectException catch (e) {
       throw LinkUnavailableException(peripheral, port, e.message);
     }
-    final link = PeripheralLink._(peripheral, port, client, handler);
+    final link = PeripheralLink._(peripheral, port, client, handler,
+        onClosed: _notify);
     _links[peripheral] = link;
+    _notify();
     return link;
   }
 
   Future<void> detach(String peripheral) async {
     final link = _links.remove(peripheral);
-    await link?.close();
+    if (link == null) return;
+    await link.close();
+    _notify();
   }
 
   Future<void> dispose() async {
@@ -129,5 +187,7 @@ class CommsLinkService {
     for (final l in all) {
       await l.close();
     }
+    _notify();
+    await _changes.close();
   }
 }

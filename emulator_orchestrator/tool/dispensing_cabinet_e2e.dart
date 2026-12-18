@@ -21,10 +21,12 @@ import 'dart:io';
 import 'package:emulator_orchestrator/data/database/artifact_database.dart';
 import 'package:emulator_orchestrator/data/models/comms_assignment.dart';
 import 'package:emulator_orchestrator/data/models/emulator.dart';
+import 'package:emulator_orchestrator/data/models/platform_spec.dart';
 import 'package:emulator_orchestrator/data/repositories/emulator_repository.dart';
 import 'package:emulator_orchestrator/orchestrator/comms/comms_config.dart';
 import 'package:emulator_orchestrator/orchestrator/comms/comms_link_service.dart';
 import 'package:emulator_orchestrator/orchestrator/comms/comms_session.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/device_handler.dart';
 import 'package:emulator_orchestrator/orchestrator/emulation_orchestrator.dart';
 import 'package:emulator_orchestrator/orchestrator/engine/dart/dart_engine.dart';
 import 'package:emulator_orchestrator/services/analysis/call_graph_service.dart';
@@ -200,7 +202,39 @@ Future<void> main(List<String> args) async {
       _check(reply.contains('model='), 'host input reached the firmware');
     }
 
-    stdout.writeln('== 7. the base .repl is untouched ==');
+    stdout.writeln('== 7. the terminal path, with no device configured ==');
+    // This is what the UI's terminal rail does: no CommsProtocolConfig says
+    // `attached`, so startCommsSession opens nothing. A person wanting to type
+    // at a UART is a different intent from configuring a host device, and it
+    // works without one.
+    final terminalConfigs = resolveCommsConfigs(
+      classes: const {CommsClass.uart},
+      overrides: const {},
+    );
+    _check(terminalConfigs[CommsClass.uart]!.attached == false,
+        'no host device is configured');
+
+    final endpoint = uart.single.endpoint! as SocketBridgeEndpoint;
+    final terminal = await links.attach(
+      peripheral: uart.single.name,
+      port: endpoint.port,
+      handler: const SilentDeviceHandler(),
+      retries: 10,
+      retryDelay: const Duration(milliseconds: 200),
+    );
+    _check(terminal.isConnected, 'terminal connected anyway');
+
+    final banner2 = await _collect(terminal, const Duration(seconds: 4));
+    terminal.writeString('BIN LIST\r\n');
+    stdout.writeln('     -> BIN LIST');
+    final bins = await _collect(terminal, const Duration(seconds: 5));
+    stdout.writeln('     <- ${bins.trim().replaceAll('\n', '\n        ')}');
+    _check(bins.contains('Acetaminophen'),
+        'the firmware answered a typed command');
+    _check(banner2.isNotEmpty || bins.isNotEmpty, 'traffic flowed');
+    await links.detach(uart.single.name);
+
+    stdout.writeln('== 8. the base .repl is untouched ==');
     _check(
       _bytesEqual(baseBefore, File(replPath).readAsBytesSync()),
       'base .repl byte-identical after the whole run',

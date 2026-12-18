@@ -5,13 +5,18 @@ import '../../../core/theme.dart';
 import '../../widgets/trace_activity_sidebar.dart';
 import 'widgets/synthesis_config_panel.dart';
 import 'widgets/synthesis_console.dart';
+import 'widgets/terminal_rail.dart';
 
 /// SYNTHESIZE tab — configure, launch, and observe the hook synthesizer.
 ///
-/// Three columns: config panel (left), synthesis console (center), and the
-/// live trace activity feed (right). The console drives the synthesis via
-/// SynthesisController, which writes the shared providers the Call Graph
-/// viewer also reads — so node ripples animate there in real time.
+/// Four columns: config panel (left), synthesis console (center), the
+/// firmware's console (TerminalRail), and the live trace activity feed
+/// (right). The console drives the synthesis via SynthesisController, which
+/// writes the shared providers the Call Graph viewer also reads — so node
+/// ripples animate there in real time.
+///
+/// The terminal rail renders itself as nothing unless the project's platform
+/// exposes a UART endpoint, so firmware without a console costs no space.
 class SynthesizeScreen extends ConsumerWidget {
   const SynthesizeScreen({super.key});
 
@@ -26,6 +31,7 @@ class SynthesizeScreen extends ConsumerWidget {
         children: [
           SizedBox(width: _configWidth, child: SynthesisConfigPanel()),
           Expanded(child: SynthesisConsole()),
+          TerminalRail(),
           _TraceRail(),
         ],
       ),

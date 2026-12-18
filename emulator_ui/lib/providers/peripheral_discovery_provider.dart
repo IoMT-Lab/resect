@@ -94,13 +94,15 @@ class PeripheralDiscoveryController extends StateNotifier<DiscoveryState> {
     final emulator = _ref.read(currentEmulatorProvider);
     if (emulator == null) return;
     final configs = _ref.read(commsProtocolConfigProvider);
-    final withEndpoints = [
-      for (final p in peripherals) withEndpoint(p, configs: configs),
-    ];
+    final endpointed = withEndpoints(
+      peripherals,
+      configs: configs,
+      existing: emulator.platform,
+    );
     final base = _baseRepl(emulator);
     final platform = acceptInto(
       platform: emulator.platform,
-      peripherals: withEndpoints,
+      peripherals: endpointed,
       baseRepl: base,
     );
     // Re-render immediately. The project stores the whole platform text, not

@@ -102,6 +102,17 @@ final autosaveEnabledProvider = Provider<bool>(
   (ref) => ref.watch(systemConfigProvider).values['PREF_AUTOSAVE'] == '1',
 );
 
+/// Whether a terminal opens for a run's UART endpoints (Tools ▸ Preferences).
+/// Backed by `PREF_UART_TERMINAL` in the repo-local `resect.config`.
+///
+/// Defaults to **on**, which is why this reads `!= '0'` rather than `== '1'`:
+/// an absent key means the user has never expressed a preference, and a
+/// terminal that only appears for firmware that actually has a console is not
+/// noise. Someone who does not want it can say so, and that answer persists.
+final uartTerminalEnabledProvider = Provider<bool>(
+  (ref) => ref.watch(systemConfigProvider).values['PREF_UART_TERMINAL'] != '0',
+);
+
 /// Singleton [OllamaInstaller] shared across the app's lifetime. The
 /// `onDispose` hook (fired when the ProviderContainer tears down)
 /// sends SIGTERM to the locally-spawned `ollama serve` so we don't

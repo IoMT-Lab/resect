@@ -20,6 +20,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../providers/app_providers.dart';
 import '../../../providers/autosave_provider.dart';
 import '../../../providers/peripheral_discovery_provider.dart';
+import '../../../providers/uart_terminal_provider.dart';
 import '../../../providers/comms_bus_provider.dart';
 import '../../../providers/comms_config_providers.dart';
 import '../../../providers/comms_session_scope.dart';
@@ -160,29 +161,42 @@ class SynthesisController {
     _pauseSub?.cancel();
     _pauseSub = null;
 
-    // Comms bracket: same defaults as the CLI (i2c/uart/spi zero-fill)
-    // unless the Comms tab configured protocols. A plain run owns its
-    // scope for exactly the length of the synthesis.
+    // Release last run's links before the restart below resets Renode out
+    // from under them.
     await _ownedCommsSession?.release();
     _ownedCommsSession = null;
     final ownComms = commsSession == null;
+
+    // Boot first, then connect.
+    //
+    // A peripheral's socket terminal is created by `CreateServerSocketTerminal`
+    // in the run's init commands, and `restartEmulation` begins with a reset
+    // that tears down any terminal a previous run left listening. Acquiring
+    // comms before this point spent its whole retry budget dialling a port
+    // nobody was listening on — 30 seconds of stalling the very boot it was
+    // waiting for — and then ran link-less.
+    final boot = _materialize(emulator, config.initCommands);
+    await orchestrator.restartEmulation(
+      elfPath: elfPath,
+      baseImagePath: baseImagePath,
+      replContent: boot.replContent,
+      vectorTableOffset: config.vectorTableOffset,
+      startFrom: config.startFrom,
+      initCommands: boot.initCommands,
+      pauseOnUnhandled: true,
+      hookOverrides: hookOverrides,
+      hookOverrideScopes: hookOverrideScopes,
+      resolvedHooks: resolvedHooks,
+      memoryMapPath: config.memoryMapPath,
+    );
+
     final comms = commsSession ?? await _acquireComms(emulator);
+    ref.read(commsSessionOwnedLinksProvider.notifier).state = comms.attached;
 
     try {
-      final boot = _materialize(emulator, config.initCommands);
-      await orchestrator.restartEmulation(
-        elfPath: elfPath,
-        baseImagePath: baseImagePath,
-        replContent: boot.replContent,
-        vectorTableOffset: config.vectorTableOffset,
-        startFrom: config.startFrom,
-        initCommands: boot.initCommands,
-        pauseOnUnhandled: true,
-        hookOverrides: hookOverrides,
-        hookOverrideScopes: hookOverrideScopes,
-        resolvedHooks: resolvedHooks,
-        memoryMapPath: config.memoryMapPath,
-      );
+      // Failure here is not a run failure — the firmware drives its
+      // peripheral whether or not anything is listening.
+      await ref.read(uartTerminalControllerProvider).start();
 
       final firmwareRecord = ref.read(artifactProcessingProvider).valueOrNull;
       if (firmwareRecord == null) {
@@ -246,6 +260,10 @@ class SynthesisController {
       );
     } finally {
       if (ownComms) await comms.release();
+      // Terminal links are not the comms session's to release — it only owns
+      // the ones it opened for a configured device, and those are recorded so
+      // the supervisor shares rather than closes them.
+      await ref.read(uartTerminalControllerProvider).stop();
     }
   }
 
@@ -278,8 +296,9 @@ class SynthesisController {
     // running, so the comms links must outlive the method: the controller
     // owns them until reset/dispose/the next run.
     await _ownedCommsSession?.release();
-    _ownedCommsSession = await _acquireComms(emulator);
 
+    // Boot before connecting — see the note in startSynthesis. The restart
+    // resets Renode, which destroys the socket terminal a link needs.
     final boot = _materialize(emulator, config.initCommands);
     await orchestrator.restartEmulation(
       elfPath: elfPath,
@@ -295,6 +314,14 @@ class SynthesisController {
       resolvedHooks: emulator.hooks,
       memoryMapPath: config.memoryMapPath,
     );
+
+    _ownedCommsSession = await _acquireComms(emulator);
+    ref.read(commsSessionOwnedLinksProvider.notifier).state =
+        _ownedCommsSession!.attached;
+
+    // These links deliberately outlive the method: this run keeps going after
+    // we return, so the terminal has to keep working.
+    await ref.read(uartTerminalControllerProvider).start();
   }
 
   /// Cancel an in-flight synthesis. The synthesizer loop exits at its next

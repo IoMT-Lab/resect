@@ -355,10 +355,11 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
           emulator = emulator.copyWith(
             platform: acceptInto(
               platform: emulator.platform,
-              peripherals: [
-                for (final p in settled)
-                  withEndpoint(p.peripheral, configs: emulator.commsConfigs),
-              ],
+              peripherals: withEndpoints(
+                settled.map((p) => p.peripheral),
+                configs: emulator.commsConfigs,
+                existing: emulator.platform,
+              ),
               baseRepl: baseText,
             ),
           );

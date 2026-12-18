@@ -2,6 +2,7 @@ import 'package:emulator_orchestrator/data/models/comms_assignment.dart';
 import 'package:emulator_orchestrator/data/models/emulator.dart';
 import 'package:emulator_orchestrator/data/models/platform_spec.dart';
 import 'package:emulator_orchestrator/orchestrator/comms/comms_config.dart';
+import 'package:emulator_orchestrator/services/platform/endpoint_commands.dart';
 import 'package:emulator_orchestrator/services/platform/peripheral_discovery.dart';
 import 'package:emulator_orchestrator/services/platform/platform_materializer.dart';
 import 'package:test/test.dart';
@@ -14,6 +15,8 @@ uart: UART.Generic_UART @ sysbus
 ''';
 
 void main() {
+  group('endpoint ports', _twoUartTests);
+
   test('accept -> store -> materialize carries the peripheral to boot', () {
     var emu = Emulator.create(
         name: 't', elfFilePath: '/dev/null', baseImagePath: '/dev/null');
@@ -71,5 +74,66 @@ void main() {
     expect(boot.replText, contains('UART.CMSDK_APB_UART'));
     expect(boot.endpointCommands, hasLength(2),
         reason: 'endpoint survives the .emu round trip');
+  });
+}
+
+/// Every UART used to be given the configured port verbatim, so a platform
+/// with two of them bound both to the same port and `deriveEndpointCommands`
+/// refused to render it — a two-UART board could not be materialized at all.
+void _twoUartTests() {
+  PeripheralInstance uart(String name) => PeripheralInstance(
+        name: name,
+        type: 'UART.CMSDK_APB_UART',
+        attachment: const PeripheralAttachment(addresses: [0x40004000]),
+      );
+
+  test('two UARTs get distinct ports', () {
+    final out = withEndpoints(
+      [uart('uart0'), uart('uart1')],
+      configs: defaultsFor(const {CommsClass.uart}),
+    );
+    final ports = [
+      for (final p in out) (p.endpoint! as SocketBridgeEndpoint).port,
+    ];
+    expect(ports.toSet(), hasLength(2));
+    expect(ports.first, defaultPort(CommsClass.uart));
+  });
+
+  test('a new UART avoids a port the platform already uses', () {
+    final first = withEndpoints(
+      [uart('uart0')],
+      configs: defaultsFor(const {CommsClass.uart}),
+    );
+    final second = withEndpoints(
+      [uart('uart1')],
+      configs: defaultsFor(const {CommsClass.uart}),
+      existing: PlatformSpec(peripherals: first),
+    );
+    expect((second.single.endpoint! as SocketBridgeEndpoint).port,
+        isNot((first.single.endpoint! as SocketBridgeEndpoint).port));
+  });
+
+  test('two UARTs render without the duplicate-port refusal', () {
+    final out = withEndpoints(
+      [uart('uart0'), uart('uart1')],
+      configs: defaultsFor(const {CommsClass.uart}),
+    );
+    expect(
+      () => deriveEndpointCommands(PlatformSpec(peripherals: out)),
+      returnsNormally,
+    );
+    expect(deriveEndpointCommands(PlatformSpec(peripherals: out)),
+        hasLength(4));
+  });
+
+  test('a peripheral that already has an endpoint keeps it', () {
+    final fixed = uart('uart0').copyWith(
+      endpoint: const SocketBridgeEndpoint(port: 9999, bridgeName: 'mine'),
+    );
+    final out = withEndpoints(
+      [fixed],
+      configs: defaultsFor(const {CommsClass.uart}),
+    );
+    expect((out.single.endpoint! as SocketBridgeEndpoint).port, 9999);
   });
 }

@@ -18,6 +18,7 @@ class PreferencesDialog extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final autosave = ref.watch(autosaveEnabledProvider);
+    final uartTerminal = ref.watch(uartTerminalEnabledProvider);
     return AlertDialog(
       backgroundColor: AppTheme.bgPanel,
       title: const Text('Preferences'),
@@ -43,6 +44,27 @@ class PreferencesDialog extends ConsumerWidget {
                 'Automatically save the project after synthesis, call-graph '
                 'regeneration, and hook changes. Only applies to projects that '
                 'have already been saved.',
+                style: TextStyle(color: AppTheme.textMuted, fontSize: 12),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: uartTerminal,
+              onChanged: (v) async {
+                await (ref.read(systemConfigProvider.notifier)
+                      ..setBool('PREF_UART_TERMINAL', v))
+                    .save();
+              },
+              title: const Text(
+                'UART terminal',
+                style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+              ),
+              subtitle: const Text(
+                'Open a terminal during a run for each UART the platform '
+                'exposes, so you can read what the firmware prints and type '
+                'back. Projects whose platform has no UART endpoint are '
+                'unaffected.',
                 style: TextStyle(color: AppTheme.textMuted, fontSize: 12),
               ),
             ),

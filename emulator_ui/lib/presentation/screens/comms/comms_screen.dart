@@ -14,6 +14,7 @@ import '../../../providers/app_providers.dart';
 import '../../../providers/comms_bus_provider.dart';
 import '../../../providers/comms_config_providers.dart';
 import '../../../providers/peripheral_discovery_provider.dart';
+import '../../../providers/uart_terminal_provider.dart';
 import 'peripheral_terminal.dart';
 
 /// COMMS tab — bus endpoint workspace.
@@ -519,7 +520,7 @@ class _PythonInterfacePane extends ConsumerWidget {
           const SizedBox(height: 20),
           const _DiscoverySection(),
           for (final p in peripherals)
-            if (links.link(p.name) case final link?) ...[
+            if (protocolOfType(p.type) == CommsClass.uart) ...[
               const SizedBox(height: 20),
               const Text(
                 'TERMINAL',
@@ -531,7 +532,14 @@ class _PythonInterfacePane extends ConsumerWidget {
                 ),
               ),
               const SizedBox(height: 8),
-              PeripheralTerminal(link: link),
+              // Same buffer the Synthesize rail shows — one wire, one
+              // scrollback, rather than two half-histories of it.
+              PeripheralTerminal(
+                buffer: ref
+                    .read(uartTerminalControllerProvider)
+                    .bufferFor(p.name),
+                outputHeight: 220,
+              ),
             ],
         ],
       ),
