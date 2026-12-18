@@ -10,9 +10,9 @@ export HOST_GID := `id -g`
 export WAYLAND_DISPLAY := env('WAYLAND_DISPLAY', 'wayland-0')
 export XDG_RUNTIME_DIR := env('XDG_RUNTIME_DIR', '/run/user/' + HOST_UID)
 
-export ALLOW_BUILD := env('ALLOW_RESECT_BUILD', '0')
-GPU := env('RESECT_GPU', '0')
-export OLLAMA_COMPOSE_FILE := if GPU == '1' {'compose.ollama.gpu.yml'} else {'compose.ollama.cpu.yml'}
+export ALLOW_BUILD := env('ALLOW_BUILD', '0')
+export RESECT_GPU := env('RESECT_GPU', '0')
+export OLLAMA_COMPOSE_FILE := if RESECT_GPU == '1' {'compose.ollama.gpu.yml'} else {'compose.ollama.cpu.yml'}
 
 PROJECT_DIR := `pwd`
 DOCKER_DIR := PROJECT_DIR + '/docker'
@@ -164,7 +164,7 @@ build:
     #!/bin/bash
     set -euo pipefail
     if [ "$ALLOW_BUILD" != '1' ]; then
-        echo "Refusing to build: set ALLOW_RESECT_BUILD=1 to confirm." >&2
+        echo "Refusing to build: set ALLOW_BUILD=1 to confirm." >&2
         echo "Building replaces the pulled image for this checkout." >&2
         exit 1
     fi
@@ -205,6 +205,6 @@ publish: build
 [private]
 @print_gpu_status:
     echo "====================================="
-    echo "GPU support is {{if GPU == '1' {'enabled'} else {'disabled'}}}."
+    echo "GPU support is {{if RESECT_GPU == '1' {'enabled'} else {'disabled'}}}."
     echo "====================================="
     echo ""
