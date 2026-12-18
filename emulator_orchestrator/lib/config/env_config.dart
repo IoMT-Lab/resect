@@ -79,6 +79,16 @@ class EnvConfig {
   /// Whether the first-run setup wizard has been completed.
   bool get setupComplete => getBool('SETUP_DONE');
 
+  /// Where Renode is. `localhost` on a developer machine, `renode` in the
+  /// compose stack.
+  ///
+  /// Everything that opens a socket to Renode must agree on this. Serial
+  /// ports are opened *by Renode*, so they listen wherever Renode is — in a
+  /// container that is not localhost, and a terminal dialling 127.0.0.1 from
+  /// the Resect container reaches the Resect container.
+  static String renodeHost({String fallback = 'localhost'}) =>
+      load().get('RENODE_HOST') ?? fallback;
+
   /// Write the config back to [path] in a bash-sourceable, sorted form.
   Future<void> save() async {
     final buf = StringBuffer()

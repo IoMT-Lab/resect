@@ -53,9 +53,11 @@ class DartEngine {
   }) async {
     if (_client != null) return;
 
-    // resect.config overrides the passed defaults when present.
+    // resect.config overrides the passed defaults when present. The host goes
+    // through the same helper the serial-port connections use, so the control
+    // channel and the terminals cannot end up pointed at different machines.
     final cfg = EnvConfig.load();
-    final host = cfg.get('RENODE_HOST') ?? this.host;
+    final host = EnvConfig.renodeHost(fallback: this.host);
     final port = int.tryParse(cfg.get('RENODE_PORT') ?? '') ?? renodePort;
 
 

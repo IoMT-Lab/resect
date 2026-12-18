@@ -261,6 +261,8 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
   // Discovery is on by default: a platform missing the peripherals the
   // firmware drives is not a useful starting point, and the pass is a read.
   final noDiscover = flags.containsKey('no-discover');
+  // Hold the discovered UART's serial port open for the length of the run.
+  final uartTerminal = flags.containsKey('uart-terminal');
   final commsClasses = _parseCommsFlag(flags['comms']);
 
   if (elfPath == null || elfPath.isEmpty) {
@@ -430,7 +432,16 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
       emulator: emulator,
       commsClasses: commsClasses,
       links: commsLinks,
+      attachUart: uartTerminal,
     );
+    for (final name in comms.attached) {
+      final link = commsLinks.link(name);
+      if (link != null) {
+        stderr.writeln('[uart] $name is open on '
+            '${EnvConfig.renodeHost()}:${link.port} — connect with '
+            '`nc ${EnvConfig.renodeHost()} ${link.port}`');
+      }
+    }
     // Symbols that drive a bus Resect has a host-side device on. They are
     // not hooked — their peripheral is modeled — but they must stay out of
     // the object grouper, which would stub them and cut the driver off from
@@ -1060,16 +1071,29 @@ Future<CommsSessionResult> _startComms({
   required Emulator emulator,
   required Set<CommsClass> commsClasses,
   required CommsLinkService links,
-}) =>
-    startCommsSession(
-      emulator: emulator,
-      configs: resolveCommsConfigs(
-        classes: commsClasses,
-        overrides: emulator.commsConfigs,
-      ),
-      links: links,
-      log: stderr.writeln,
-    );
+  bool attachUart = false,
+}) {
+  var overrides = emulator.commsConfigs;
+  if (attachUart) {
+    // `synthesize` starts from a bare project, so there are no saved comms
+    // configs and nothing would ever attach. This is the headless equivalent
+    // of the UI's terminal: hold the serial port open so a person can watch
+    // it or talk to it while the run goes.
+    const uart = CommsClass.uart;
+    final existing =
+        overrides[uart] ?? const CommsProtocolConfig(port: 1236);
+    overrides = {...overrides, uart: existing.copyWith(attached: true)};
+  }
+  return startCommsSession(
+    emulator: emulator,
+    configs: resolveCommsConfigs(
+      classes: commsClasses,
+      overrides: overrides,
+    ),
+    links: links,
+    log: stderr.writeln,
+  );
+}
 
 /// Export an emulator to a Renode .resc script.
 ///
@@ -1427,6 +1451,9 @@ Optional:
   --end-at <symbols>          Comma-separated stop symbols (for subgraph fidelity)
   --max-iterations <n>        Iteration cap (default: 500)
   --comms <csv|none>          Protocols to classify (default: i2c,uart,spi)
+  --uart-terminal             Hold the discovered UART's serial port open for
+                              the run and print where to connect, so you can
+                              watch the firmware or talk to it while it runs.
   --no-discover               Skip peripheral discovery. Synthesis then runs
                               against the base .repl alone, so any device the
                               firmware drives is unhandled and gets stubbed.

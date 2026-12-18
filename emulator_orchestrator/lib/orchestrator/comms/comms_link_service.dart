@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../../config/env_config.dart';
 import '../../services/platform/uart_client.dart';
 import 'device_handler.dart';
 
@@ -151,18 +152,25 @@ class CommsLinkService {
 
   /// Connects to [peripheral]'s socket endpoint and pumps it through
   /// [handler]. Re-attaching replaces any existing link for that peripheral.
+  ///
+  /// [host] defaults to wherever Renode is — `RENODE_HOST`, or `localhost`.
+  /// It used to default to `127.0.0.1`, which is only right when Renode runs
+  /// on the same machine with the port published. In the compose stack Renode
+  /// is its own container, the serial port listens there, and loopback from
+  /// the Resect container reaches the Resect container.
   Future<PeripheralLink> attach({
     required String peripheral,
     required int port,
     required DeviceHandler handler,
-    String host = '127.0.0.1',
+    String? host,
     int retries = 60,
     Duration retryDelay = const Duration(milliseconds: 500),
   }) async {
     await detach(peripheral);
+    final target = host ?? EnvConfig.renodeHost();
     final UartClient client;
     try {
-      client = await UartClient.connect(host, port,
+      client = await UartClient.connect(target, port,
           retries: retries, retryDelay: retryDelay);
     } on UartConnectException catch (e) {
       throw LinkUnavailableException(peripheral, port, e.message);

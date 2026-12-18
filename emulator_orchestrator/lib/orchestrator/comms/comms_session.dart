@@ -61,7 +61,9 @@ Future<CommsSessionResult> startCommsSession({
   required Map<CommsClass, CommsProtocolConfig> configs,
   required CommsLinkService links,
   DeviceHandler Function(CommsClass cls)? handlerFor,
-  String host = '127.0.0.1',
+  /// Where Renode is. Null means `RENODE_HOST`, falling back to localhost —
+  /// serial ports are opened by Renode and listen wherever it runs.
+  String? host,
   void Function(String msg)? log,
 }) async {
   final emit = log ?? stderr.writeln;
