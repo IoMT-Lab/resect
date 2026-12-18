@@ -18,6 +18,50 @@ import '../hook_spec.dart';
 /// 2. Connect to lifecycle, callgraph, and trace channels
 /// 3. Load firmware with retry logic
 /// 4. Start/pause/resume/reset emulation
+/// Everything needed to put firmware on the engine and start it.
+///
+/// One object rather than two matching parameter lists. `start` and `restart`
+/// used to spell out the same ten parameters each, and `restart` re-stated
+/// them by hand when it delegated — which is how `replContent` came to be
+/// omitted there. The platform text was silently dropped on every first run
+/// of a session, so Renode booted the base `.repl` without the project's
+/// discovered peripherals while still being told to wire them up. Passing a
+/// record makes that omission impossible to write.
+class EmulationLoadRequest {
+  const EmulationLoadRequest({
+    required this.elfPath,
+    this.baseImagePath,
+    this.replContent,
+    this.vectorTableOffset,
+    this.startFrom,
+    this.endAt,
+    this.initCommands,
+    this.pauseOnUnhandled = true,
+    this.resolvedOverrides = const {},
+    this.memoryMapPath,
+  });
+
+  final String elfPath;
+
+  /// The project's base `.repl` on disk. Read-only input; never written.
+  final String? baseImagePath;
+
+  /// The project's rendered platform, uploaded in place of the base file's
+  /// bytes. Null means boot the base file as-is.
+  final String? replContent;
+
+  final String? vectorTableOffset;
+  final String? startFrom;
+  final List<String>? endAt;
+
+  /// Monitor commands issued after the platform loads — endpoint wiring.
+  final List<String>? initCommands;
+
+  final bool pauseOnUnhandled;
+  final Map<String, HookSpec> resolvedOverrides;
+  final String? memoryMapPath;
+}
+
 class EmulationWorkflow {
   final EngineLifecycle engineLifecycle;
   final EmulationController emulationController;
@@ -56,18 +100,17 @@ class EmulationWorkflow {
   /// 7. Start emulation
   ///
   /// Throws [EmulationException] on any failure.
-  Future<void> start({
-    required String elfPath,
-    String? baseImagePath,
-    String? vectorTableOffset,
-    String? startFrom,
-    List<String>? endAt,
-    List<String>? initCommands,
-    bool pauseOnUnhandled = true,
-    Map<String, HookSpec> resolvedOverrides = const {},
-    String? memoryMapPath,
-    String? replContent,
-  }) async {
+  Future<void> start(EmulationLoadRequest request) async {
+    final elfPath = request.elfPath;
+    final baseImagePath = request.baseImagePath;
+    final replContent = request.replContent;
+    final vectorTableOffset = request.vectorTableOffset;
+    final startFrom = request.startFrom;
+    final endAt = request.endAt;
+    final initCommands = request.initCommands;
+    final pauseOnUnhandled = request.pauseOnUnhandled;
+    final resolvedOverrides = request.resolvedOverrides;
+    final memoryMapPath = request.memoryMapPath;
     try {
       _disconnectAllChannels();
 
@@ -79,6 +122,16 @@ class EmulationWorkflow {
       if (baseImagePath == null || baseImagePath.isEmpty) {
         throw EmulationException('No base image (.repl) file specified in emulator');
       }
+
+      // Clear whatever the engine was holding before adopting it.
+      //
+      // Renode is a long-lived service — restarting the app replaces only the
+      // app container — so it can still own a machine and, more awkwardly, a
+      // socket terminal bound to a port from the previous session. Without
+      // this, `CreateServerSocketTerminal` fails with "address already in
+      // use" and the endpoint is never wired up. `restart` has always done
+      // this; `start` adopted the engine as-is.
+      await emulationController.reset();
 
       await _loadFirmwareWithRetry(baseImagePath, elfPath,
           replContent: replContent);
@@ -110,31 +163,22 @@ class EmulationWorkflow {
   /// Instead of tearing down and recreating the engine, this resets state,
   /// reloads firmware, reapplies hooks, and restarts.
   /// Falls back to full [start] if the control channel isn't connected.
-  Future<void> restart({
-    required String elfPath,
-    String? baseImagePath,
-    String? vectorTableOffset,
-    String? startFrom,
-    List<String>? endAt,
-    List<String>? initCommands,
-    bool pauseOnUnhandled = true,
-    Map<String, HookSpec> resolvedOverrides = const {},
-    String? memoryMapPath,
-    String? replContent,
-  }) async {
+  Future<void> restart(EmulationLoadRequest request) async {
+    // Nothing connected yet — the first run of a session. Hand the whole
+    // request over; it cannot lose a field on the way.
     if (!emulationController.isConnected) {
-      return start(
-        elfPath: elfPath,
-        baseImagePath: baseImagePath,
-        vectorTableOffset: vectorTableOffset,
-        startFrom: startFrom,
-        endAt: endAt,
-        initCommands: initCommands,
-        pauseOnUnhandled: pauseOnUnhandled,
-        resolvedOverrides: resolvedOverrides,
-        memoryMapPath: memoryMapPath,
-      );
+      return start(request);
     }
+    final elfPath = request.elfPath;
+    final baseImagePath = request.baseImagePath;
+    final replContent = request.replContent;
+    final vectorTableOffset = request.vectorTableOffset;
+    final startFrom = request.startFrom;
+    final endAt = request.endAt;
+    final initCommands = request.initCommands;
+    final pauseOnUnhandled = request.pauseOnUnhandled;
+    final resolvedOverrides = request.resolvedOverrides;
+    final memoryMapPath = request.memoryMapPath;
 
     try {
       await _traceSubscription?.cancel();

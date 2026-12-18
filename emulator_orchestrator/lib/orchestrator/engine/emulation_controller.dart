@@ -87,3 +87,27 @@ abstract class EmulationController {
   /// only (no exits); cleared on reset. Empty before any entry.
   List<String> get recentExecutionTrace;
 }
+
+/// Thrown when one of a run's init commands is rejected by the engine.
+///
+/// Names the command that actually failed. These commands are dependent —
+/// `CreateServerSocketTerminal` then `connector Connect` — so a batch failure
+/// used to surface as the follow-up's error, pointing at the wrong thing.
+class EmulationInitCommandException implements Exception {
+  const EmulationInitCommandException(this.command, this.detail);
+
+  final String command;
+  final String detail;
+
+  @override
+  String toString() {
+    final hint = detail.contains('AddressAlreadyInUse')
+        ? ' The port is already in use — an earlier session\'s terminal is '
+            'still bound to it.'
+        : detail.contains('did not match the signature')
+            ? ' A name in this command does not exist on the current machine '
+                '— check the platform actually declares it.'
+            : '';
+    return 'Init command failed: $command\n$detail$hint';
+  }
+}

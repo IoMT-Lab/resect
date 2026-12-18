@@ -120,7 +120,7 @@ class EmulationOrchestrator {
   }) async {
     final allHooks = await _resolveHookOverrides(
         resolvedHooks, hookOverrides, hookOverrideScopes);
-    await emulationWorkflow.start(
+    await emulationWorkflow.start(EmulationLoadRequest(
       elfPath: elfPath,
       baseImagePath: baseImagePath,
       replContent: replContent,
@@ -131,7 +131,7 @@ class EmulationOrchestrator {
       pauseOnUnhandled: pauseOnUnhandled,
       resolvedOverrides: allHooks,
       memoryMapPath: memoryMapPath,
-    );
+    ));
   }
 
   /// Restart emulation using the existing engine process.
@@ -155,7 +155,7 @@ class EmulationOrchestrator {
   }) async {
     final allHooks = await _resolveHookOverrides(
         resolvedHooks, hookOverrides, hookOverrideScopes);
-    await emulationWorkflow.restart(
+    await emulationWorkflow.restart(EmulationLoadRequest(
       elfPath: elfPath,
       baseImagePath: baseImagePath,
       replContent: replContent,
@@ -166,7 +166,7 @@ class EmulationOrchestrator {
       pauseOnUnhandled: pauseOnUnhandled,
       resolvedOverrides: allHooks,
       memoryMapPath: memoryMapPath,
-    );
+    ));
   }
 
   /// Pause the running emulation.

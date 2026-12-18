@@ -139,7 +139,20 @@ class DartEmulationController implements EmulationController {
     }
 
     if (initCommands != null && initCommands.isNotEmpty) {
-      await _client.callMany(initCommands);
+      // One at a time, so a failure names the command that failed.
+      //
+      // These arrive in dependent pairs — create a socket terminal, then
+      // connect a peripheral to it — and sent as a batch the first failure
+      // surfaced as the *second* command's error. A terminal that could not
+      // be created was reported as "connector Connect ...: Parameters did not
+      // match the signature", which reads as a problem with the peripheral.
+      for (final command in initCommands) {
+        try {
+          await _client.call(command);
+        } catch (e) {
+          throw EmulationInitCommandException(command, '$e');
+        }
+      }
     }
 
     await _client.start(

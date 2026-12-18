@@ -3,17 +3,18 @@ import 'dart:io';
 import 'package:emulator_orchestrator/api/api_server.dart';
 import 'package:emulator_orchestrator/data/database/artifact_database.dart';
 import 'package:emulator_orchestrator/data/models/call_graph.dart';
+import 'package:emulator_orchestrator/data/models/chip_identity.dart';
 import 'package:emulator_orchestrator/data/models/comms_assignment.dart';
 import 'package:emulator_orchestrator/data/models/emulation_state.dart';
 import 'package:emulator_orchestrator/data/models/emulator.dart';
-import 'package:emulator_orchestrator/data/models/synthesis_manifest.dart'
-    show ManifestMetrics;
 import 'package:emulator_orchestrator/data/models/firmware_record.dart';
 import 'package:emulator_orchestrator/data/models/hook_binding.dart';
 import 'package:emulator_orchestrator/data/models/hook_decision_state.dart';
 import 'package:emulator_orchestrator/data/models/last_run_insight.dart';
 import 'package:emulator_orchestrator/data/models/rag_index_status.dart';
 import 'package:emulator_orchestrator/data/models/recent_emulator.dart';
+import 'package:emulator_orchestrator/data/models/synthesis_manifest.dart'
+    show ManifestMetrics;
 import 'package:emulator_orchestrator/data/models/synthesizer_result.dart';
 import 'package:emulator_orchestrator/data/models/trace_activity_event.dart';
 import 'package:emulator_orchestrator/data/repositories/emulator_repository.dart';
@@ -28,6 +29,9 @@ import 'package:emulator_orchestrator/orchestrator/workflows/synthesizer_workflo
 import 'package:emulator_orchestrator/services/analysis/call_graph_guard.dart';
 import 'package:emulator_orchestrator/services/analysis/call_graph_service.dart';
 import 'package:emulator_orchestrator/services/analysis/fidelity_calculator.dart';
+import 'package:emulator_orchestrator/services/chip/chip_detector.dart';
+import 'package:emulator_orchestrator/services/corpus/corpus_index.dart';
+import 'package:emulator_orchestrator/services/corpus/corpus_service.dart';
 import 'package:emulator_orchestrator/services/external/signatures_service.dart';
 import 'package:emulator_orchestrator/services/hooks/artifact_library_service.dart';
 import 'package:emulator_orchestrator/services/llm/last_run_insight_service.dart';
@@ -35,10 +39,6 @@ import 'package:emulator_orchestrator/services/llm/llm_client.dart';
 import 'package:emulator_orchestrator/services/llm/llm_hook_generator.dart';
 import 'package:emulator_orchestrator/services/llm/recommendation_service.dart';
 import 'package:emulator_orchestrator/services/quality/hook_test_harness.dart';
-import 'package:emulator_orchestrator/data/models/chip_identity.dart';
-import 'package:emulator_orchestrator/services/chip/chip_detector.dart';
-import 'package:emulator_orchestrator/services/corpus/corpus_index.dart';
-import 'package:emulator_orchestrator/services/corpus/corpus_service.dart';
 import 'package:emulator_orchestrator/services/rag/rag_index.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -54,17 +54,12 @@ export 'package:emulator_orchestrator/orchestrator/vagrant_test_event.dart';
 /// Provider for connection status (true = connected, false = disconnected).
 ///
 /// This streams the current connection state from the service.
-/// Whether the **emulation engine** is reachable — the status bar's dot.
-///
-/// It used to report the call-graph source, which runs in process and so was
-/// unconditionally connected: the bar read a green "Connected" whether or not
-/// Renode existed. That is the same defect as a panel reporting "listening"
-/// because a checkbox is ticked, and it actively misled, because the one
-/// thing a person reads that dot for is whether the engine is up.
 final connectionStatusProvider = StreamProvider<bool>((ref) async* {
-  final controller = ref.watch(emulationOrchestratorProvider).emulationController;
-  yield controller.isConnected;
-  yield* controller.connectionStatus;
+  // Call-graph analysis is now in-process (objdump), so it's always available.
+  final source = ref.watch(emulationOrchestratorProvider).callGraphSource;
+  await source.connect();
+  yield true;
+  yield* source.connectionStatus;
 });
 
 /// Provider for the currently selected ELF file path.
@@ -392,11 +387,12 @@ final emulationOrchestratorProvider = Provider<EmulationOrchestrator>((ref) {
 
   ref.onDispose(orchestrator.dispose);
 
-  // Eager-instantiate side-effect controllers so their ref.listen()s on
-  // upstream providers (callgraphProvider, commsProtocolConfigProvider)
-  // fire from app boot, not lazily on first widget read.
+  // Eager-instantiate the classification controller so its ref.listen() on
+  // callgraphProvider fires from app boot, not lazily on first widget read.
+  // The comms bus controller that used to be woken here is gone with the UDP
+  // path: a modeled peripheral opens its own socket, so there is no host-side
+  // server to start.
   ref.read(commsClassificationControllerProvider);
-  ref.read(commsLinkControllerProvider);
 
   return orchestrator;
 });
@@ -635,12 +631,9 @@ final callGraphServiceProvider = Provider<CallGraphService>(
 /// live swap would require tearing it down anyway.)
 final callGraphSourceProvider = Provider<CallGraphSource>((ref) {
   final ghidraEnabled = ref.watch(moduleEnabledProvider('MODULE_GHIDRA'));
-  // Deliberately NOT gated on GHIDRA_DIR. That was a deadlock: GHIDRA_DIR is
-  // only written by GhidraInstaller.install(), which only runs inside
-  // SignaturesService.extractFor, which only runs from GhidraCallGraphSource —
-  // so a fresh install could never select it and silently stayed on objdump.
-  // extractFor now installs on first use, so the module toggle is the gate.
-  if (ghidraEnabled) {
+  final ghidraDir =
+      (ref.watch(systemConfigProvider).values['GHIDRA_DIR'] ?? '').trim();
+  if (ghidraEnabled && ghidraDir.isNotEmpty) {
     return GhidraCallGraphSource(
       signaturesService: ref.watch(signaturesServiceProvider),
       callGraphService: ref.watch(callGraphServiceProvider),
