@@ -79,7 +79,7 @@ Future<void> _teardown(WidgetRef ref) async {
     ref.read(autoTuneOrchestratorProvider)?.cancel();
   });
   // UDP comms servers.
-  await step('comms bus', () => ref.read(commsBusServiceProvider).dispose());
+  await step('comms links', () => ref.read(commsLinkServiceProvider).dispose());
   // Engine + Renode WebSocket client + workflow stream controllers.
   // Closing the orchestrator's event controller also ends the
   // fire-and-forget events subscription wired up at provider build.

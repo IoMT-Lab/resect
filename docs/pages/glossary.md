@@ -63,19 +63,22 @@ the name: the *comms* classifier, which assigns symbols to a
 
 ## Comms class {#gloss_comms_class}
 
-Which bus family a symbol belongs to for
-[comms virtualization](@ref gloss_comms_virtualization): `i2c`, `spi`,
-`uart`, or `unclassified`. Stored per symbol on the
-[project](@ref gloss_project) as a comms assignment (class + read/write
-role).
+Which bus family a symbol belongs to: `i2c`, `spi`, `uart`, or
+`unclassified`. Stored per symbol on the [project](@ref gloss_project) as a
+comms assignment. It no longer drives hooks — it is evidence about which
+peripherals the firmware uses, and it narrows
+[peripheral discovery](@ref gloss_comms_virtualization). The read/write
+`role` that used to sit beside it is gone with the forwarding hooks.
 
-## Comms virtualization {#gloss_comms_virtualization}
+## Bus peripherals {#gloss_comms_virtualization}
 
-Redirecting the firmware's bus traffic (I2C/SPI/UART) out of the emulator:
-a forwarding [hook](@ref gloss_hook) intercepts the read/write function and
-sends the request over UDP to a [device handler](@ref gloss_device_handler)
-running on the host, which answers in place of the missing peripheral. See
-@ref comms_virtualization.
+Giving the firmware a real peripheral to drive inside
+[Renode](@ref gloss_renode), so its own driver runs: the peripheral is
+declared in the platform description, and Resect connects a
+[device handler](@ref gloss_device_handler) to the endpoint Renode opens for
+it. This replaced *comms virtualization*, which intercepted the driver's API
+calls with a forwarding [hook](@ref gloss_hook) and shipped them over UDP.
+See @ref comms_virtualization.
 
 ## Controller {#gloss_controller}
 
@@ -93,9 +96,11 @@ and [reachable-code coverage](@ref gloss_reachable_coverage).
 
 ## Device handler {#gloss_device_handler}
 
-The host-side object that answers virtualized bus requests — the stand-in
-for the missing physical peripheral. Built-ins: `ZeroDeviceHandler` (answers
-reads with zeros) and `RandomDeviceHandler`. See @ref comms_virtualization.
+The host-side device on the far end of a peripheral's endpoint. Typed over
+bytes, because a socket terminal carries nothing else. Built-ins:
+`SilentDeviceHandler` (present, says nothing — the default),
+`EchoDeviceHandler` and `ScriptedDeviceHandler` (answers whole lines from a
+table). See @ref comms_virtualization.
 
 ## Docs-first {#gloss_docs_first}
 

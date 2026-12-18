@@ -1,4 +1,5 @@
 import 'package:emulator_orchestrator/data/models/emulator.dart';
+import 'package:emulator_orchestrator/data/models/platform_spec.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -60,6 +61,8 @@ class SynthesisConfigPanel extends ConsumerWidget {
                 const SizedBox(height: 16),
                 const _SectionLabel('PLATFORM'),
                 _PathRow(path: emulator.baseImagePath),
+                const SizedBox(height: 8),
+                _PeripheralList(platform: emulator.platform),
                 const SizedBox(height: 20),
                 const Divider(height: 1, color: AppTheme.border),
                 const SizedBox(height: 16),
@@ -541,4 +544,62 @@ class _SymbolPickerDialogState extends State<_SymbolPickerDialog> {
         ),
       ),
     );
+}
+
+/// What this project adds on top of the base `.repl`.
+///
+/// Without it there was nothing anywhere in the app that said whether a
+/// discovered peripheral had actually landed in the project. A run would
+/// quietly boot the base platform, the firmware's first MMIO access would be
+/// unhandled, and synthesis would stub the driver — looking exactly like a
+/// successful run with a few hooks, because that is what it is.
+class _PeripheralList extends StatelessWidget {
+  const _PeripheralList({required this.platform});
+
+  final PlatformSpec platform;
+
+  @override
+  Widget build(BuildContext context) {
+    if (platform.peripherals.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.only(left: 2, top: 2),
+        child: Text(
+          'No peripherals of its own. Anything the firmware drives will be '
+          'unhandled and get stubbed — run discovery in the Comms tab.',
+          style: TextStyle(
+              color: AppTheme.textMuted,
+              fontSize: 11,
+              height: 1.4,
+              fontStyle: FontStyle.italic),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final p in platform.peripherals)
+          Padding(
+            padding: const EdgeInsets.only(left: 2, top: 4),
+            child: Text(
+              '${p.name}: ${p.type}'
+              '${_addr(p)}'
+              '${p.endpoint is SocketBridgeEndpoint ? '  · tcp :'
+                  '${(p.endpoint! as SocketBridgeEndpoint).port}' : ''}',
+              style: const TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 11,
+                fontFamily: 'monospace',
+                height: 1.4,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  static String _addr(PeripheralInstance p) {
+    final a = p.attachment?.addresses;
+    if (a == null || a.isEmpty) return '';
+    return ' @ 0x${a.first.toRadixString(16)}';
+  }
 }

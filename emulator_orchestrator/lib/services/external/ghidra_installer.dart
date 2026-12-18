@@ -118,7 +118,12 @@ class GhidraInstaller {
   /// [_jdkRoot] (e.g. `~/.local/share/resect/jdk/jdk-21.0.11+10-jre/`).
   /// Returns the directory path that should be set as `JAVA_HOME`, or
   /// null if no managed JRE is on disk.
-  String? get _managedJavaHome {
+  /// [requiredMajor] filters by the version baked into the directory name
+  /// (`jdk-25.0.1+9`). A managed JRE used to be trusted unconditionally, which
+  /// meant a stale Temurin 21 left on the persistent volume kept being handed
+  /// to a Ghidra that requires 25 — Ghidra then refused it with "unsupported
+  /// java version" and no amount of reinstalling helped.
+  String? managedJavaHome({int requiredMajor = 0}) {
     final root = Directory(_jdkRoot);
     if (!root.existsSync()) return null;
     for (final entry in root.listSync()) {
@@ -126,6 +131,11 @@ class GhidraInstaller {
       final base = p.basename(entry.path);
       if (!base.startsWith('jdk-')) continue;
       if (!File(p.join(entry.path, 'bin', 'java')).existsSync()) continue;
+      if (requiredMajor > 0) {
+        final m = RegExp(r'^jdk-(\d+)').firstMatch(base);
+        final major = m == null ? null : int.tryParse(m.group(1)!);
+        if (major == null || major < requiredMajor) continue;
+      }
       return entry.path;
     }
     return null;
@@ -137,18 +147,18 @@ class GhidraInstaller {
   ///   2. Managed Temurin JRE under [_jdkRoot] (we always trust this
   ///      since we put it there)
   ///   3. System `java` on PATH, *if* `java -version` reports >= 21
-  Future<String?> resolveJavaBinary() async {
+  Future<String?> resolveJavaBinary({int requiredMajor = 21}) async {
     final overridePath = javaBinaryOverride;
     if (overridePath != null) {
       return File(overridePath).existsSync() ? overridePath : null;
     }
-    final managed = _managedJavaHome;
+    final managed = managedJavaHome(requiredMajor: requiredMajor);
     if (managed != null) {
       return p.join(managed, 'bin', 'java');
     }
     final systemPath = which('java');
     if (systemPath == null) return null;
-    return await _isJava21OrNewer(systemPath) ? systemPath : null;
+    return await _isJavaAtLeast(systemPath, requiredMajor) ? systemPath : null;
   }
 
   /// Path to set as `JAVA_HOME` when invoking `analyzeHeadless`, or
@@ -157,7 +167,7 @@ class GhidraInstaller {
   /// have a managed JRE so we never accidentally use a too-old
   /// system Java.
   Future<String?> resolveJavaHome() async {
-    final managed = _managedJavaHome;
+    final managed = managedJavaHome(requiredMajor: _requiredJavaMajor());
     if (managed != null) return managed;
     // No managed JRE — let analyzeHeadless use whatever's on PATH.
     // resolveJavaBinary() has already verified it's >= 21 by the
@@ -168,7 +178,7 @@ class GhidraInstaller {
   /// Run `java -version` and check the major version. Temurin emits
   /// the version on stderr in the form
   /// `openjdk version "21.0.11" …` — we parse the first int.
-  Future<bool> _isJava21OrNewer(String javaBinary) async {
+  Future<bool> _isJavaAtLeast(String javaBinary, int required) async {
     try {
       final r = await Process.run(javaBinary, ['-version']);
       final out =
@@ -177,7 +187,7 @@ class GhidraInstaller {
           RegExp(r'version "(\d+)').firstMatch(out);
       if (match == null) return false;
       final major = int.tryParse(match.group(1)!) ?? 0;
-      return major >= 21;
+      return major >= required;
     } catch (_) {
       return false;
     }
@@ -196,12 +206,15 @@ class GhidraInstaller {
   /// progress bar can advance smoothly. Throws on any prereq
   /// failure (e.g. unsupported architecture).
   Stream<GhidraInstallEvent> install() async* {
-    // Phase 1: ensure a usable JRE is available.
-    yield* _ensureJre();
-    // Phase 2: ensure Ghidra is unpacked.
+    // Ghidra is unpacked FIRST so its own application.properties can say which
+    // Java it needs. Installing a JRE first meant guessing: the Ghidra download
+    // tracks `releases/latest` while the JRE was pinned to Temurin 21, and the
+    // two drifted — Ghidra 12.2 declares `application.java.min=25` and rejects
+    // 21 with "unsupported java version".
     if (isInstalled) {
       yield const GhidraInstallEvent('Ghidra already installed.');
       await _persistInstallDir();
+      yield* _ensureJre(requiredMajor: _requiredJavaMajor());
       return;
     }
     yield const GhidraInstallEvent('Looking up the latest Ghidra release…');
@@ -230,6 +243,25 @@ class GhidraInstaller {
     }
     await _persistInstallDir();
     yield const GhidraInstallEvent('Ghidra installed.');
+    yield* _ensureJre(requiredMajor: _requiredJavaMajor());
+  }
+
+  /// The Java major version the installed Ghidra declares it needs, read from
+  /// `Ghidra/application.properties` (`application.java.min`). Falls back to
+  /// 21 when the file or key is absent, which only happens on layouts we have
+  /// not seen.
+  int _requiredJavaMajor() {
+    final dir = _managedInstallDir ?? resolveInstallDir();
+    if (dir == null) return 21;
+    final f = File(p.join(dir, 'Ghidra', 'application.properties'));
+    if (!f.existsSync()) return 21;
+    for (final line in f.readAsLinesSync()) {
+      final t = line.trim();
+      if (!t.startsWith('application.java.min')) continue;
+      final v = int.tryParse(t.split('=').last.trim());
+      if (v != null) return v;
+    }
+    return 21;
   }
 
   /// Write the resolved install directory into `resect.config` so
@@ -248,8 +280,8 @@ class GhidraInstaller {
   /// Ensure a usable JRE 21+ is available. Skips when system or
   /// managed Java is present and recent enough; otherwise downloads
   /// Temurin's JRE for the host architecture.
-  Stream<GhidraInstallEvent> _ensureJre() async* {
-    final existing = await resolveJavaBinary();
+  Stream<GhidraInstallEvent> _ensureJre({int requiredMajor = 21}) async* {
+    final existing = await resolveJavaBinary(requiredMajor: requiredMajor);
     if (existing != null) {
       yield GhidraInstallEvent('Java ready ($existing).');
       return;
@@ -262,9 +294,9 @@ class GhidraInstaller {
         'returned something unexpected.',
       );
     }
-    yield const GhidraInstallEvent(
-        'No Java 21+ found — fetching Temurin JDK release info…');
-    final asset = await _resolveJdkAsset(arch);
+    yield GhidraInstallEvent(
+        'No Java $requiredMajor+ found — fetching Temurin release info…');
+    final asset = await _resolveJdkAsset(arch, requiredMajor);
     yield GhidraInstallEvent(
       'Downloading ${asset.name} (${_formatBytes(asset.size)})…',
       total: asset.size,
@@ -278,7 +310,7 @@ class GhidraInstaller {
     }
     yield GhidraInstallEvent('Extracting Temurin JRE to $_jdkRoot…');
     await _extractTarGz(tarPath, _jdkRoot);
-    final jdkHome = _managedJavaHome;
+    final jdkHome = managedJavaHome(requiredMajor: requiredMajor);
     if (jdkHome == null) {
       throw GhidraInstallerException(
         'Extracted Temurin JRE but no `jdk-*` directory landed under '
@@ -301,11 +333,11 @@ class GhidraInstaller {
     };
   }
 
-  Future<_ReleaseAsset> _resolveJdkAsset(String arch) async {
+  Future<_ReleaseAsset> _resolveJdkAsset(String arch, int major) async {
     final client = HttpClient();
     try {
       final req = await client.getUrl(Uri.parse(
-        'https://api.github.com/repos/adoptium/temurin21-binaries/'
+        'https://api.github.com/repos/adoptium/temurin$major-binaries/'
         'releases/latest',
       ));
       req.headers.add('Accept', 'application/vnd.github+json');
@@ -328,13 +360,13 @@ class GhidraInstaller {
       final match = assets.firstWhere(
         (a) {
           final name = a['name'] as String;
-          return name.startsWith('OpenJDK21U-jdk_') &&
+          return name.startsWith('OpenJDK${major}U-jdk_') &&
               name.contains('_${arch}_linux_') &&
               name.endsWith('.tar.gz');
         },
         orElse: () => throw GhidraInstallerException(
-          'No OpenJDK21U-jdk_${arch}_linux_*.tar.gz asset in the '
-          'latest Temurin 21 release.',
+          'No OpenJDK${major}U-jdk_${arch}_linux_*.tar.gz asset in the '
+          'latest Temurin $major release.',
         ),
       );
       return _ReleaseAsset(

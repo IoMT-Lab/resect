@@ -112,7 +112,7 @@ const _playbookPrinciple =
 /// escalation used to replace the playbook wholesale, which deleted
 /// exactly these rules on the rounds that did the damage.
 const _playbookStepHandsOff =
-    'HANDS OFF: comms-virtualized symbols (annotated `comms:*`) are '
+    'HANDS OFF: comms symbols (annotated `comms:*`) are '
     'already covered as a bus — never force them individually. Void '
     'register-writers (annotated "void register writes") gain nothing '
     'from a forced return value — skip them. Void enable/disable-style '
@@ -1090,7 +1090,7 @@ class RecommendationService {
       frontier: frontier,
     );
 
-    // Comms-virtualized symbols are covered as a bus — an individual
+    // Comms symbols are covered by their peripheral — an individual
     // force on one produces incoherent protocol state, so make them
     // unrepresentable. The halt symbol is always retained (job 1 must
     // be able to target the error site), and if exclusion would empty
@@ -1533,15 +1533,19 @@ Rules:
 ''';
 }
 
-/// Canonical human label for a hook artifact body ("Return 0",
-/// "Return 1", "Stateful increment (from N)", …). Same regex set as the
-/// Hook Database dialog's `_hookLabel` and `metadata_panel.dart`'s copy
-/// — derives the label from the body when the row's `name` column is
-/// unset (which is the case for every default template). The label IS
-/// the semantic identity of a template: the prompt catalog renders it
-/// and the auto-tune engine's destructive-override backstop keys off it
-/// ("Return 0" = a body-deleting skip), so there is exactly one
-/// implementation.
+/// Human label DERIVED from a hook artifact body ("Return 0",
+/// "Return 1", "Stateful increment (from N)", …) by regex. This is the
+/// display FALLBACK used only when the artifact's `name` column is null
+/// (the 8 seeded defaults, the synthesizer LLM fallback, classifier
+/// hooks). It is not stored and not authoritative — `name` is. Every
+/// surface renders `name ?? hookArtifactLabel(body)` (see
+/// [artifactLabelsFor] and docs/pages/model-artifacts.md).
+///
+/// NOTE: this logic is currently duplicated three times — here, and as
+/// private `_hookLabel` copies in `hook_database_dialog.dart` and
+/// `metadata_panel.dart`. They must stay in lockstep (the auto-tune
+/// destructive-override backstop keys off "Return 0" = a body-deleting
+/// skip); consolidating to this one function is tracked in TODO.txt.
 /// Artifact id → human-readable effect label for every row in the DB:
 /// the `name` column if set, else derived from the hook body via
 /// [hookArtifactLabel]. Shared by the prompt catalog/overlay and the

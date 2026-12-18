@@ -1,163 +1,127 @@
-# Comms Virtualization {#comms_virtualization}
+# Bus Peripherals {#comms_virtualization}
 
 Some firmware won't get anywhere with stub hooks alone: it *talks* to
 devices — a sensor on I2C, a radio on SPI, a console on UART — and needs
 answers, not just return codes.
-[Comms virtualization](@ref gloss_comms_virtualization) forwards that bus
-traffic out of the emulator to a virtual device on the host. This page
-covers the pieces: classification, configuration, the forwarding hooks and
-the gates that decide which symbols get one, and the wire protocol.
 
-## The idea
+Resect's answer is to give the firmware a real peripheral to talk to, inside
+[Renode](@ref gloss_renode), and let its own driver run. This page covers the
+pieces: how a peripheral gets into the platform, how the host reaches it, and
+what the comms classification is still for.
 
-Instead of modeling an I2C peripheral inside
-[Renode](@ref gloss_renode), Resect intercepts the firmware's bus *API
-calls* (e.g. `HAL_I2C_Mem_Read`) with a forwarding [hook](@ref gloss_hook).
-The hook extracts the call's arguments from CPU registers and the stack,
-ships them over UDP to a [device handler](@ref gloss_device_handler)
-running inside Resect, and writes the handler's answer back into the
-firmware's buffer. The firmware believes it read a real device.
+## What changed
 
-    firmware ──calls──▶ HAL_I2C_Mem_Read
-                            │ forwarding hook (IronPython, in Renode)
-                            ▼ UDP, one datagram per request
-                    CommsBusService (Dart, in Resect)
+Resect used to intercept the firmware *above* its driver. A name-pattern
+classifier bucketed symbols by protocol, a forwarding [hook](@ref gloss_hook)
+scraped `HAL_I2C_Mem_Read`'s arguments out of CPU registers per an assumed
+ABI, and a 41-byte UDP datagram carried the call to a Dart device handler. The
+firmware's own driver never ran.
+
+That whole path is gone — the UDP server, the wire format, the forwarding
+hooks and the `i2c_*`/`uart_*` catalog descriptors. It was replaced because
+the driver is the part that knows the hardware: reproducing its ABI by
+inspection is work per firmware, per compiler and per SDK, and getting it
+subtly wrong fails silently at runtime.
+
+## The model
+
+A peripheral is declared in the platform description and the firmware drives
+it through memory-mapped registers, exactly as on hardware.
+
+    firmware ──MMIO──▶ UART.CMSDK_APB_UART @ sysbus 0x40004000   (in Renode)
+                            │ socket terminal
+                            ▼ TCP, raw bytes
+                    UartClient (Dart, in Resect)
                             ▼
-                    DeviceHandler (e.g. ZeroDeviceHandler)
+                    DeviceHandler (silent / echo / scripted)
 
-The hook side finds those UDP servers via the `RENODE_COMMS_HOST`
-environment variable (default `localhost`; the compose stack sets it to
-`resect` on the Renode service so the in-container hook reaches back
-across the network).
+A `.repl` only *declares* a peripheral; it does not connect it to anything.
+The connection is a runtime Monitor command, and Resect derives both from the
+project's typed platform model:
 
-## Step 1 — Classify and assign
+    emulation CreateServerSocketTerminal 12345 "uart0_term" false false
+    connector Connect sysbus.uart0 uart0_term
 
-A name-pattern classifier (`NamePatternCommsClassifier`) tokenizes symbol
-names and buckets them into a [comms class](@ref gloss_comms_class) and
-read/write role — `HAL_I2C_Mem_Read` → i2c/read. You review and adjust the
-result in the Comms tab; assignments are stored per symbol on the
-[project](@ref gloss_project) (`commsAssignments`).
+Two flags that are easy to get wrong, both established by experiment:
+`telnetMode` must be false or the stream carries telnet negotiation bytes
+instead of UART data, and `flushOnConnect` must usually stay false — despite
+the name it *discards* output buffered before a client attached, which throws
+away all of early boot.
 
-Both surfaces run this step through one shared merge
-(`mergeCommsAssignments` in
-`emulator_orchestrator/lib/services/comms/comms_assignment_merge.dart`):
-entries already on the project win, symbols new to the call graph get the
-classifier's suggestion, symbols dropped from the graph are pruned. The UI
-re-runs it on every graph load; the CLI runs it at the start of every
-`synthesize` and `autotune`, in memory — `autotune --save-comms` persists
-the result back into the `.emu`. One caveat travels with the presence-wins
-rule: an assignment records no provenance, so a persisted classifier
-suggestion is indistinguishable from a deliberate reassignment and will
-outrank an improved classifier later.
+## Not one mechanism, three
 
-Name-pattern matching is deliberately simple, and it can be wrong in ways
-that matter: `get_i2c` *looks* like an I2C read but is actually a
-zero-argument accessor that just returns a bus handle. Nothing downstream
-catches that — Step 3's gates check identity, not signatures — so the
-Comms tab review is where a misassignment gets fixed.
+There is no uniform per-protocol injection contract, and the model does not
+pretend otherwise.
 
-## Step 2 — Configure and serve
+| Bus | How the host reaches it |
+|---|---|
+| UART | TCP byte stream via a socket terminal |
+| I2C  | a method on the peripheral instance, e.g. `i2c PushSample 100 -50 1000` |
+| SPI  | nothing — a flash model is self-contained, backed by an image file |
 
-Per protocol you choose a UDP port, a device handler, and whether the
-protocol is virtualized at all. Bus servers are **session-scoped**: every
-synthesis or auto-tune run brackets them through the shared
-`startCommsSession`
-(`emulator_orchestrator/lib/orchestrator/comms/comms_session.dart`), which
-opens one `CommsBusService` UDP server per virtualized protocol at run
-start and stops them when the run ends. Built-in handlers:
-`ZeroDeviceHandler` (every read returns zeros — enough to get past polling
-loops) and `RandomDeviceHandler`.
+`PushSample` is worth stating precisely because it shapes the design. It is
+not a generic I2C API: `DA16200_I2C` models the DA16200's I2C master *and* one
+specific slave on that bus, an MC3672 accelerometer. `PushSample` means "the
+accelerometer took a reading" — it packs the axes into a 64-deep FIFO, raises
+the interrupt, and the firmware's own driver then performs an ordinary I2C
+transaction to collect it. So the general case Resect models is "invoke a
+named method on a named peripheral instance with typed arguments."
 
-The defaults are the same on both surfaces: when nothing is explicitly
-configured, a run virtualizes all three protocols with zero-fill servers on
-ports i2c:1234, spi:1235, uart:1236 — exactly what `resect-cli` does. In the UI, the Comms tab
-wins wholesale the moment ANY protocol's Virtualize toggle is on: the
-session then uses the tab's ports and handler kinds verbatim.
+## Host-side devices
 
-## Step 3 — Build the forwarding hooks
+`DeviceHandler` is typed over bytes, because bytes are all a socket terminal
+carries. It is called with whatever the firmware has emitted and returns
+whatever the device wants to say back.
 
-`buildCommsHooks`
-(`emulator_orchestrator/lib/orchestrator/comms/comms_config.dart`) turns
-each assignment into a catalog forwarder (`i2c_read`, `uart_read`, …). Its
-gates are identity checks on the assignment, in order:
+- **Silent** — present but says nothing. The default: attaching a device must
+  not change what the firmware sees unless someone asked it to.
+- **Echo** — returns every byte. Useful for proving a link end to end.
+- **Scripted** — answers whole lines from a table.
 
-- the symbol must be **classified** (unclassified entries are skipped);
-- its protocol must be **virtualized** in the session's config;
-- it must have a read/write **role** — a symbol with a known protocol but
-  no role gets the catalog's default return-0 hook instead of a forwarder
-  (on by default, so half-classified helpers like `HAL_I2C_StateGet` don't
-  hang a virtualized protocol);
-- a **catalog descriptor** must exist for `<protocol>_<role>` (this is
-  what currently drops SPI — see the deviation note below).
+`ZeroDeviceHandler` and `RandomDeviceHandler` are gone: "all reads return
+zero" has no meaning on a byte stream, where there is no read to answer.
 
-Nothing checks the function's signature. The hook's argument extractor
-assumes the target follows a known ABI shape — for the I2C read forwarder,
-the HAL convention where the transfer size is the 6th argument (on ARM,
-that's a stack slot: registers r0–r3 carry the first four arguments, the
-rest spill to the stack). Attach that extractor to a function with fewer
-arguments and it reads stack *leftovers* — garbage that becomes a bogus
-request. That is the cost of a wrong assignment, and why the Comms tab
-review in Step 1 matters.
+Attaching is per protocol and off by default. A link that cannot be made is
+reported, not thrown — the peripheral works whether or not anything is
+listening, which is the point of moving the model into Renode. Under the old
+scheme a missing server wedged the emulator on the first read.
 
-## The wire protocol
+## What the classification is for now
 
-One fixed-size 41-byte datagram each way, defined identically in the hook
-side (`comms.py`, in the `resect_hooks` package) and the Dart side —
-Python struct format `'!cHHHH32s'`:
+The name-pattern classifier survives, but it no longer drives hooks. Its
+output is evidence:
 
-| Field | Size | Meaning (request → / response ←) |
-|---|---|---|
-| flags | 1 | → bit 6 = initial request; protocol one-hot: bit 3 = i2c, bit 4 = spi, bit 5 = uart; bit 2 = stop bit; bits 0–1 = hardware identifier (HID), distinguishing multiple buses of one protocol |
-| u16 #1 | 2 | → unused / ← return value |
-| u16 #2 | 2 | device/register address |
-| u16 #3 | 2 | write-data length |
-| u16 #4 | 2 | requested read size |
-| payload | 32 | write data → / read data ← |
+- It corroborates which peripherals the firmware actually uses, and names the
+  symbols that exercise them.
+- It narrows peripheral discovery. Register offsets alone are weak — against
+  renode 1.16.1, five shipped types declare exactly the five registers a
+  CMSDK-style UART driver touches, among them a watchdog, a PS/2 controller
+  and a DMA bridge. `uart_init`/`uart_putc` say the device is a UART, and that
+  is what separates them.
+- It keeps those symbols out of the object grouper, which would stub them and
+  cut the driver off from its peripheral.
 
-The payload is fixed at 32 bytes. A single transfer larger than that is
-outside the protocol's current definition — the request's read-size field
-is 16-bit and can *ask* for more than the response can carry. Known
-protocol edge; don't build on reads > 32 bytes.
+`CommsAssignment.role` is gone. Its only consumer was the forwarding-hook
+lookup `'<protocol>_<role>'`, and it was unreliable anyway: it matched tokens
+exactly against `{receive, recv, read, get}` / `{transmit, write, send, put}`,
+so the C stdio convention (`putc`, `puts`, `getc`) and the universal `tx`/`rx`
+both missed. Projects saved with a `role` still load; the field is discarded.
 
-## Per-bus status
+## Configuration
 
-Classification recognizes all three buses equally, but only I2C is wired all
-the way through today.
+Per protocol: the endpoint's TCP port, which host device to attach, and
+whether to attach at all. It is persisted with the project — it used to live
+only in session state and was lost on every restart.
 
-| Bus | Classified | Forwarding hook | Wire path |
-|---|---|---|---|
-| I2C | yes | yes | works end to end |
-| UART | yes | yes | broken (see below) |
-| SPI | yes | shipped upstream, not cataloged | not wired |
+There is one definition of the defaults, in
+`orchestrator/comms/comms_config.dart`. There used to be three that disagreed:
+the CLI's helper forced every protocol virtualized, the UI's provider forced
+none, and the constructor defaulted every protocol to port 1234 — so which
+behaviour a run got depended on which surface started it. User settings now
+merge over the defaults **per protocol**; they used to win wholesale, so
+switching UART on silently moved the I2C port.
 
-@note **Deviation from the current code.**
-**Today:** UART has a catalog forwarder and a Python remote module, but its
-request packets don't parse: `comms.py` sends the protocol flag one-hot
-(`uart = 0b100`), while the Dart side reads bits 3–5 as a sequential value
-where `uart = 3`, so a UART request hits `Format.fromValue(4)` and throws
-before any handler runs. SPI's engine pieces now exist — `resect_hooks`
-1.5.1 ships `spiReadHook`/`spiWriteHook`, `spi_remote.py`, and the
-`extractSpiParams_Simplex`/`_Duplex` glue extractors — but the Dart hook
-catalog (`hook_catalog.dart`) still describes only `i2c_*`/`uart_*`, so
-`buildCommsHooks` skips SPI at its descriptor gate
-(`comms_config.dart:87`).
-**Planned:** reconcile the one-hot encoder with the sequential `Format` enum
-so UART parses, and add the `spi_read`/`spi_write` catalog descriptors to
-wire the shipped SPI forwarders through.
-**Why:** the classifier already assigns UART and SPI roles, so firmware that
-talks over those buses is silently unserved — the requests either throw
-(UART) or are never forwarded at all (SPI).
-
-## Precedence reminder
-
-Comms hooks are pre-seeded after [overrides](@ref gloss_override) but
-before [warm-start](@ref gloss_warm_start) hooks — an explicit override on
-a symbol beats its comms assignment (see @ref hook_overlays).
-
-## In short
-
-Classify bus symbols (then fix the classifier's guesses — no later gate
-checks signatures for you), serve a UDP device handler per protocol, and
-attach forwarding hooks to every classified, virtualized symbol whose role
-has a catalog descriptor. Requests and responses are single 41-byte
-datagrams with a 32-byte payload.
+The Comms tab's wiring readout asks the link service whether each peripheral
+is actually connected. Its predecessor reported "listening" whenever the
+Virtualize checkbox was ticked — it never asked whether the bind had
+succeeded, so a port conflict still showed green.

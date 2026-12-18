@@ -181,8 +181,7 @@ class LlmSynthesisOrchestrator extends ChangeNotifier {
     final comms = await CommsSessionScope.acquire(
       emulator: emulator,
       tabConfigs: container.read(commsProtocolConfigProvider),
-      bus: container.read(commsBusServiceProvider),
-      catalog: container.read(hookCatalogProvider),
+      links: container.read(commsLinkServiceProvider),
     );
 
     try {
@@ -190,7 +189,13 @@ class LlmSynthesisOrchestrator extends ChangeNotifier {
           SymbolGroupClassifier(catalog: container.read(hookCatalogProvider))
               .classify(
         callGraph.symbols.keys,
-        exclude: comms.hooks.keys.toSet(),
+        // Symbols driving a bus with a host device attached are covered by
+        // their peripheral; grouping would stub them and cut the firmware's
+        // driver off from it.
+        exclude: <String>{
+          for (final e in emulator.commsAssignments.entries)
+            if (comms.configs[e.value.protocol]?.attached ?? false) e.key,
+        },
       );
 
       // Report files — the identical set a CLI session writes, in the

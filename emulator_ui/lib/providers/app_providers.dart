@@ -54,12 +54,17 @@ export 'package:emulator_orchestrator/orchestrator/vagrant_test_event.dart';
 /// Provider for connection status (true = connected, false = disconnected).
 ///
 /// This streams the current connection state from the service.
+/// Whether the **emulation engine** is reachable — the status bar's dot.
+///
+/// It used to report the call-graph source, which runs in process and so was
+/// unconditionally connected: the bar read a green "Connected" whether or not
+/// Renode existed. That is the same defect as a panel reporting "listening"
+/// because a checkbox is ticked, and it actively misled, because the one
+/// thing a person reads that dot for is whether the engine is up.
 final connectionStatusProvider = StreamProvider<bool>((ref) async* {
-  // Call-graph analysis is now in-process (objdump), so it's always available.
-  final source = ref.watch(emulationOrchestratorProvider).callGraphSource;
-  await source.connect();
-  yield true;
-  yield* source.connectionStatus;
+  final controller = ref.watch(emulationOrchestratorProvider).emulationController;
+  yield controller.isConnected;
+  yield* controller.connectionStatus;
 });
 
 /// Provider for the currently selected ELF file path.
@@ -391,7 +396,7 @@ final emulationOrchestratorProvider = Provider<EmulationOrchestrator>((ref) {
   // upstream providers (callgraphProvider, commsProtocolConfigProvider)
   // fire from app boot, not lazily on first widget read.
   ref.read(commsClassificationControllerProvider);
-  ref.read(commsBusControllerProvider);
+  ref.read(commsLinkControllerProvider);
 
   return orchestrator;
 });
@@ -630,9 +635,12 @@ final callGraphServiceProvider = Provider<CallGraphService>(
 /// live swap would require tearing it down anyway.)
 final callGraphSourceProvider = Provider<CallGraphSource>((ref) {
   final ghidraEnabled = ref.watch(moduleEnabledProvider('MODULE_GHIDRA'));
-  final ghidraDir =
-      (ref.watch(systemConfigProvider).values['GHIDRA_DIR'] ?? '').trim();
-  if (ghidraEnabled && ghidraDir.isNotEmpty) {
+  // Deliberately NOT gated on GHIDRA_DIR. That was a deadlock: GHIDRA_DIR is
+  // only written by GhidraInstaller.install(), which only runs inside
+  // SignaturesService.extractFor, which only runs from GhidraCallGraphSource —
+  // so a fresh install could never select it and silently stayed on objdump.
+  // extractFor now installs on first use, so the module toggle is the gate.
+  if (ghidraEnabled) {
     return GhidraCallGraphSource(
       signaturesService: ref.watch(signaturesServiceProvider),
       callGraphService: ref.watch(callGraphServiceProvider),
@@ -843,7 +851,7 @@ final hookDecisionStateProvider = Provider<HookDecisionState?>((ref) {
   final commsConfig = ref.watch(commsProtocolConfigProvider);
   final commsConfigsForBuilder = <CommsClass, CommsProtocolStatus>{
     for (final entry in commsConfig.entries)
-      entry.key: (virtualized: entry.value.virtualized, port: entry.value.port),
+      entry.key: (attached: entry.value.attached, port: entry.value.port),
   };
 
   return buildHookDecisionState(

@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/app_providers.dart';
 
-/// Connection status indicator for the status bar.
-/// 
-/// Shows whether we're connected to the Python server with a colored dot
-/// and reconnect functionality if disconnected.
+/// Engine connection indicator for the status bar.
+///
+/// Shows whether Resect can reach the emulation engine, with a Connect action
+/// when it cannot. It used to watch the call-graph source, which runs in
+/// process and is therefore always connected — so the bar read green whether
+/// or not Renode was up, which is the opposite of what the dot is for.
 class ConnectionStatusIndicator extends ConsumerWidget {
   const ConnectionStatusIndicator({super.key});
 
@@ -30,7 +32,7 @@ class ConnectionStatusIndicator extends ConsumerWidget {
           
           // Status text
           Text(
-            isConnected ? 'Connected' : 'Disconnected',
+            isConnected ? 'Engine connected' : 'Engine not connected',
             style: TextStyle(
               fontSize: 11,
               color: isConnected ? Colors.green : Colors.red,
@@ -45,7 +47,7 @@ class ConnectionStatusIndicator extends ConsumerWidget {
               child: const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                 child: Text(
-                  'Reconnect',
+                  'Connect',
                   style: TextStyle(
                     fontSize: 11,
                     color: Colors.blue,
@@ -66,7 +68,7 @@ class ConnectionStatusIndicator extends ConsumerWidget {
             child: CircularProgressIndicator(strokeWidth: 1),
           ),
           SizedBox(width: 6),
-          Text('Connecting...', style: TextStyle(fontSize: 11)),
+          Text('Connecting to engine…', style: TextStyle(fontSize: 11)),
         ],
       ),
       error: (error, stack) => Row(
@@ -82,7 +84,7 @@ class ConnectionStatusIndicator extends ConsumerWidget {
           ),
           const SizedBox(width: 6),
           const Text(
-            'Connection Error',
+            'Engine connection error',
             style: TextStyle(fontSize: 11, color: Colors.orange),
           ),
         ],
@@ -91,7 +93,11 @@ class ConnectionStatusIndicator extends ConsumerWidget {
   }
 
   /// Re-establish the in-process call-graph source.
+  /// Starts the engine if it is not running, then connects the controller.
+  /// Connecting alone is not enough when nothing is listening yet.
   Future<void> _reconnect(WidgetRef ref) async {
-    await ref.read(emulationOrchestratorProvider).callGraphSource.connect();
+    final orchestrator = ref.read(emulationOrchestratorProvider);
+    await orchestrator.engineLifecycle.start();
+    await orchestrator.emulationController.connect();
   }
 }

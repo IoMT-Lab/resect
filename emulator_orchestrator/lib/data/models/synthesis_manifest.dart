@@ -847,8 +847,8 @@ enum ManifestDecisionKind {
   /// User's forced override (`Emulator.hookOverrides`); pre-seeded.
   forcedOverride('forced_override'),
 
-  /// Comms-bus hook from `Emulator.commsAssignments` +
-  /// `CommsProtocolConfig.virtualized`; pre-seeded.
+  /// Symbol driving a bus with a host-side device attached —
+  /// `Emulator.commsAssignments` + `CommsProtocolConfig.attached`.
   comms('comms'),
 
   /// Warm-start body from `Emulator.hooks` (previous run's result);

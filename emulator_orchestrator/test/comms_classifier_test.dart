@@ -60,46 +60,6 @@ void main() {
     });
   });
 
-  group('role detection', () {
-    test('Receive/Read/Get → read', () {
-      final r = classifier.classify(_graphOf([
-        'HAL_I2C_Master_Receive',
-        'i2c_master_read_from_device',
-        'spi_get_status',
-      ]));
-      expect(r['HAL_I2C_Master_Receive']?.role, CommsRole.read);
-      expect(r['i2c_master_read_from_device']?.role, CommsRole.read);
-      expect(r['spi_get_status']?.role, CommsRole.read);
-    });
-
-    test('Transmit/Write/Send/Put → write', () {
-      final r = classifier.classify(_graphOf([
-        'HAL_I2C_Master_Transmit',
-        'i2c_master_write_to_device',
-        'uart_send_bytes',
-        'spi_put_byte',
-      ]));
-      expect(r['HAL_I2C_Master_Transmit']?.role, CommsRole.write);
-      expect(r['i2c_master_write_to_device']?.role, CommsRole.write);
-      expect(r['uart_send_bytes']?.role, CommsRole.write);
-      expect(r['spi_put_byte']?.role, CommsRole.write);
-    });
-
-    test('protocol-matched but role-ambiguous → role is null', () {
-      final r = classifier.classify(_graphOf([
-        'HAL_I2C_Init',
-        'spi_deinit',
-        'uart_enable',
-      ]));
-      expect(r['HAL_I2C_Init']?.protocol, CommsClass.i2c);
-      expect(r['HAL_I2C_Init']?.role, isNull);
-      expect(r['spi_deinit']?.protocol, CommsClass.spi);
-      expect(r['spi_deinit']?.role, isNull);
-      expect(r['uart_enable']?.protocol, CommsClass.uart);
-      expect(r['uart_enable']?.role, isNull);
-    });
-  });
-
   test('case-insensitive matching', () {
     final r = classifier.classify(_graphOf(['HAL_i2c_TX', 'mY_SPI_thing']));
     expect(r['HAL_i2c_TX']?.protocol, CommsClass.i2c);
@@ -179,38 +139,10 @@ void main() {
       expect(r['I2C3_Receive']?.protocol, CommsClass.i2c);
     });
 
-    test('role: "Ready" does NOT count as read (was a substring false positive)', () {
-      // HAL_I2C_IsDeviceReady is i2c-classified but its role should be null —
-      // "Ready" is its own token, distinct from "Read".
+    test('a token that merely contains a protocol literal still matches on '
+        'the token, not the substring', () {
       final r = classifier.classify(_graphOf(['HAL_I2C_IsDeviceReady']));
       expect(r['HAL_I2C_IsDeviceReady']?.protocol, CommsClass.i2c);
-      expect(r['HAL_I2C_IsDeviceReady']?.role, isNull);
-    });
-  });
-
-  group('tokenize', () {
-    test('snake_case splits on underscores', () {
-      expect(tokenize('foo_bar_baz'), ['foo', 'bar', 'baz']);
-    });
-
-    test('CamelCase splits on lower→Upper boundaries', () {
-      expect(tokenize('LcdSpiInit'), ['Lcd', 'Spi', 'Init']);
-    });
-
-    test('all-caps acronym followed by CamelCase: split before the new word', () {
-      expect(tokenize('LPSPIMasterTransmit'), ['LPSPI', 'Master', 'Transmit']);
-    });
-
-    test('mixed snake + CamelCase', () {
-      expect(
-        tokenize('HAL_I2C_MasterTransmit'),
-        ['HAL', 'I2C', 'Master', 'Transmit'],
-      );
-    });
-
-    test('runs of all-caps without a trailing lowercase stay intact', () {
-      expect(tokenize('LPSPI'), ['LPSPI']);
-      expect(tokenize('USART1'), ['USART1']);
     });
   });
 }

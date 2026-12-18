@@ -226,7 +226,7 @@ class HookProgressRunner {
   /// decimal scan for forward compatibility.
   int _parseInstructionCount(String response) {
     final hexMatch =
-        RegExp(r'0x([0-9a-fA-F]+)').firstMatch(response);
+        RegExp('0x([0-9a-fA-F]+)').firstMatch(response);
     if (hexMatch != null) {
       return int.parse(hexMatch.group(1)!, radix: 16);
     }

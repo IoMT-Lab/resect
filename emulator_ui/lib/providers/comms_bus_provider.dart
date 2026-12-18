@@ -1,44 +1,37 @@
 import 'package:emulator_orchestrator/data/models/comms_assignment.dart';
-import 'package:emulator_orchestrator/orchestrator/comms/comms_bus_service.dart';
-import 'package:emulator_orchestrator/orchestrator/comms/device_handler.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/comms_link_service.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/comms_session.dart';
 import 'package:emulator_orchestrator/services/hooks/hook_catalog.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'comms_config_providers.dart';
+import 'app_providers.dart';
 
-// `buildCommsHooks` moved into the orchestrator package (shared with the
-// headless CLI). Re-exported so existing UI imports keep resolving.
-export 'package:emulator_orchestrator/orchestrator/comms/comms_config.dart'
-    show buildCommsHooks;
-
-/// The CommsBusService instance for the running app.
-final commsBusServiceProvider = Provider<CommsBusService>((ref) {
-  final service = CommsBusService();
+/// The app-lifetime [CommsLinkService] — the host-side devices attached to
+/// modeled peripherals' endpoints.
+///
+/// Replaces `commsBusServiceProvider`, which owned a UDP server per protocol
+/// for Python forwarding hooks to dial out to. Those are gone.
+final commsLinkServiceProvider = Provider<CommsLinkService>((ref) {
+  final service = CommsLinkService();
   ref.onDispose(service.dispose);
   return service;
 });
 
-/// Shared HookCatalog for hook-source generation (catalog.build('i2c_read'...)
-/// etc). Constructing it once at app boot via the provider amortizes the
-/// hooks-dart `includeSystemModules()` call.
+/// Shared HookCatalog for hook-source generation. Constructing it once at app
+/// boot via the provider amortizes the hooks-dart `includeSystemModules()`
+/// call.
 final hookCatalogProvider = Provider<HookCatalog>((ref) => HookCatalog.system());
 
-/// Drives [CommsBusService] in response to per-protocol Virtualize toggle
-/// changes in [commsProtocolConfigProvider]. Eager-instantiated from
-/// `emulationOrchestratorProvider` so transitions are picked up from app
-/// boot, not lazily on first widget read.
+/// Reconciles live links with the per-protocol config.
 ///
-/// Behavior:
-/// - Toggling Virtualize on → starts a UDP server on the configured port
-///   with the configured device handler.
-/// - Toggling Virtualize off → stops the server.
-/// - Changing port or handler while virtualized → restarts the server with
-///   the new settings.
-/// - Port conflicts surface via [PortInUseException]; the controller logs
-///   them and flips the protocol's Virtualize back to false so the UI
-///   reflects reality.
-class CommsBusController {
-  CommsBusController(this._ref) {
+/// Attaching is session-scoped — `CommsSessionScope` does it around each
+/// synthesis / auto-tune run through the shared `startCommsSession`. What
+/// this controller owns is the other direction: when the user unticks Attach
+/// outside a run, or changes a port or handler, the stale link must go, or
+/// the panel would keep reporting a connection to something nobody asked for.
+class CommsLinkController {
+  CommsLinkController(this._ref) {
     _ref.listen<Map<CommsClass, CommsProtocolConfig>>(
       commsProtocolConfigProvider,
       _sync,
@@ -52,33 +45,26 @@ class CommsBusController {
     Map<CommsClass, CommsProtocolConfig>? prev,
     Map<CommsClass, CommsProtocolConfig> next,
   ) async {
-    final service = _ref.read(commsBusServiceProvider);
-    for (final cls in CommsClass.values) {
-      if (cls == CommsClass.unclassified) continue;
-      final prevCfg = prev?[cls];
-      final nextCfg = next[cls];
-      if (nextCfg == null) continue;
+    final service = _ref.read(commsLinkServiceProvider);
+    final platform = _ref.read(currentEmulatorProvider)?.platform;
+    if (platform == null) return;
 
-      final shouldRun = nextCfg.virtualized;
-      final isRunning = service.isRunning(cls);
+    for (final p in platform.peripherals) {
+      final protocol = protocolOfType(p.type);
+      if (protocol == null) continue;
+      final nextCfg = next[protocol];
+      if (nextCfg == null) continue;
+      final prevCfg = prev?[protocol];
 
       final settingsChanged = prevCfg != null &&
-          (prevCfg.port != nextCfg.port ||
-              prevCfg.handler != nextCfg.handler);
+          (prevCfg.port != nextCfg.port || prevCfg.handler != nextCfg.handler);
 
-      if (shouldRun && (!isRunning || settingsChanged)) {
-        // Deliberately no start here: bus servers are SESSION-scoped
-        // now — CommsSessionScope (comms_session_scope.dart) starts
-        // them around each synthesis/auto-tune run through the shared
-        // startCommsSession, honoring the tab's configs when any
-        // protocol is virtualized. This controller only reconciles
-        // stops when a toggle turns off outside a run.
-      } else if (!shouldRun && isRunning) {
-        await service.stop(cls);
+      if (!nextCfg.attached || settingsChanged) {
+        await service.detach(p.name);
       }
     }
   }
 }
 
-final commsBusControllerProvider =
-    Provider<CommsBusController>(CommsBusController.new);
+final commsLinkControllerProvider =
+    Provider<CommsLinkController>(CommsLinkController.new);

@@ -151,7 +151,7 @@ class StaticCheckResult {
           .join(', ');
       return 'candidate accesses $addrs which is/are outside any '
           '.repl-mapped region (would generate unhandled access in '
-          'the user\'s emulator).';
+          "the user's emulator).";
     }
     return null;
   }
@@ -300,7 +300,7 @@ class _CandidateAccesses {
 /// Kept here as a const string for the same reason
 /// `dumpProgramInfoScript` is: bundling the helper into the dart
 /// binary avoids package-resource resolution at runtime.
-const String _kAstWalker = r'''
+const _kAstWalker = '''
 import ast, json, sys
 
 WRITE_FUNCS = {

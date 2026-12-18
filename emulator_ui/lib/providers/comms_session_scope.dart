@@ -2,58 +2,53 @@ import 'package:emulator_orchestrator/data/models/comms_assignment.dart';
 import 'package:emulator_orchestrator/data/models/emulator.dart';
 import 'package:emulator_orchestrator/data/models/hook_decision_state.dart'
     show CommsProtocolStatus;
-import 'package:emulator_orchestrator/orchestrator/comms/comms_bus_service.dart';
 import 'package:emulator_orchestrator/orchestrator/comms/comms_config.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/comms_link_service.dart';
 import 'package:emulator_orchestrator/orchestrator/comms/comms_session.dart';
-import 'package:emulator_orchestrator/orchestrator/hook_spec.dart';
-import 'package:emulator_orchestrator/services/hooks/hook_catalog.dart';
 import 'package:flutter/foundation.dart';
 
-/// Session-scoped comms bracket for UI synthesis and auto-tune runs —
-/// the UI's counterpart of the CLI's comms stanza, built on the shared
+/// Session-scoped comms bracket for UI synthesis and auto-tune runs — the
+/// UI's counterpart of the CLI's comms stanza, built on the shared
 /// [startCommsSession].
 ///
-/// The default-vs-tab decision lives here: if ANY protocol in the
-/// Comms tab's per-protocol configs is virtualized, the tab's configs
-/// win wholesale (ports and handler kinds as configured). Otherwise
-/// the CLI defaults apply — i2c/uart/spi virtualized with zero-fill
-/// servers on ports 1234/1235/1236 — so an untouched project behaves
-/// identically on both surfaces.
+/// The tab's configs are merged over the defaults **per protocol**. They used
+/// to win wholesale: if any one protocol was switched on, the whole tab's
+/// configs replaced the defaults, and otherwise the defaults replaced the
+/// whole tab — so switching UART on silently moved the I2C port, and
+/// switching nothing on discarded a port the user had typed.
 ///
-/// [release] stops only the servers this scope started, so it can
-/// coexist with anything else driving the app-lifetime
-/// [CommsBusService].
+/// [release] detaches only the links this scope made, so it can coexist with
+/// anything else driving the app-lifetime [CommsLinkService].
 class CommsSessionScope {
-  CommsSessionScope._(this._bus, this._result);
+  CommsSessionScope._(this._links, this._result);
 
-  final CommsBusService _bus;
+  final CommsLinkService _links;
   final CommsSessionResult _result;
 
   Map<CommsClass, CommsProtocolConfig> get configs => _result.configs;
-  Map<String, HookSpec> get hooks => _result.hooks;
   Map<CommsClass, CommsProtocolStatus> get status => _result.status;
+
+  /// Peripheral names this scope attached a host-side device to.
+  Set<String> get attached => _result.attached;
 
   static Future<CommsSessionScope> acquire({
     required Emulator emulator,
     required Map<CommsClass, CommsProtocolConfig> tabConfigs,
-    required CommsBusService bus,
-    required HookCatalog catalog,
+    required CommsLinkService links,
   }) async {
-    final tabConfigured = tabConfigs.values.any((c) => c.virtualized);
-    final configs = tabConfigured
-        ? tabConfigs
-        : defaultCommsConfigs(
-            {CommsClass.i2c, CommsClass.uart, CommsClass.spi});
+    final configs = resolveCommsConfigs(
+      classes: const {CommsClass.i2c, CommsClass.uart, CommsClass.spi},
+      overrides: tabConfigs,
+    );
     final result = await startCommsSession(
       emulator: emulator,
       configs: configs,
-      bus: bus,
-      catalog: catalog,
+      links: links,
       log: debugPrint,
     );
-    return CommsSessionScope._(bus, result);
+    return CommsSessionScope._(links, result);
   }
 
-  /// Stop the servers this scope started (and nothing else).
-  Future<void> release() => stopCommsSession(_bus, _result.started);
+  /// Detach the links this scope made (and nothing else).
+  Future<void> release() => stopCommsSession(_links, _result.attached);
 }

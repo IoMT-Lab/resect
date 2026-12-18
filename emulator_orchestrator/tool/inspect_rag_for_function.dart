@@ -80,8 +80,8 @@ Future<void> main(List<String> argv) async {
   try {
     // Count chunks per source_kind for THIS function.
     final byKind = ragDb.select(
-        "SELECT source_kind, COUNT(*) AS n FROM chunks "
-        "WHERE source_id = ? GROUP BY source_kind ORDER BY source_kind",
+        'SELECT source_kind, COUNT(*) AS n FROM chunks '
+        'WHERE source_id = ? GROUP BY source_kind ORDER BY source_kind',
         [fn]);
     stdout.writeln('  chunks where source_id == "$fn":');
     if (byKind.isEmpty) {
@@ -93,10 +93,10 @@ Future<void> main(List<String> argv) async {
     }
     // Show the actual text of each chunk (up to 4).
     final rows = ragDb.select(
-        "SELECT source_kind, position, length(text) AS len, "
-        "substr(text, 1, 400) AS preview "
-        "FROM chunks WHERE source_id = ? "
-        "ORDER BY source_kind, position",
+        'SELECT source_kind, position, length(text) AS len, '
+        'substr(text, 1, 400) AS preview '
+        'FROM chunks WHERE source_id = ? '
+        'ORDER BY source_kind, position',
         [fn]);
     if (rows.isNotEmpty) {
       stdout.writeln('');
@@ -113,9 +113,9 @@ Future<void> main(List<String> argv) async {
     // Also: is this function mentioned in OTHER kinds where it's
     // not the source_id (e.g. mentioned in a doc chunk).
     final mentions = ragDb.select(
-        "SELECT source_kind, source_id, position FROM chunks "
-        "WHERE source_id != ? AND text LIKE ? "
-        "LIMIT 5",
+        'SELECT source_kind, source_id, position FROM chunks '
+        'WHERE source_id != ? AND text LIKE ? '
+        'LIMIT 5',
         [fn, '%$fn%']);
     if (mentions.isNotEmpty) {
       stdout.writeln('  also mentioned in (up to 5):');

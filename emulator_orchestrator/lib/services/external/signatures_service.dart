@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:drift/drift.dart';
+import 'package:path/path.dart' as p;
 import 'package:resect_signatures/resect_signatures.dart';
 
 import '../../config/env_config.dart';
@@ -157,17 +158,38 @@ class SignaturesService {
   /// the function manager (for signatures) and the reference
   /// manager (for call edges) over the same in-memory program db.
   Stream<SignaturesProgress> extractFor(String elfPath) async* {
+    assertIsElf(elfPath);
     if (!_enabled) {
       throw StateError(
         'Ghidra module is not enabled (MODULE_GHIDRA != "1"). '
         'Toggle it on in Tools → System Configuration → Modules.',
       );
     }
-    final dir = _ghidraDir;
+    // Install on first use rather than making the user go and find a
+    // menu item. GhidraInstaller owns its own prerequisites — it fetches
+    // Ghidra and a Temurin JRE — and both install() and resolveInstallDir()
+    // are idempotent, so this is a no-op once anything is present.
+    var dir = _ghidraDir ?? ghidraInstaller.resolveInstallDir();
+    // Also run when Ghidra is present but its Java is not: the two are
+    // installed independently and Ghidra's required major can move under a
+    // JRE already on disk. install() is idempotent for both halves.
+    final javaMissing = await ghidraInstaller.resolveJavaHome() == null;
+    if (dir == null || javaMissing) {
+      yield const SignaturesProgress(
+        'Installing Ghidra and a Java runtime (first run only)…',
+      );
+      // GhidraInstallEvent is the same shape as SignaturesProgress, so the
+      // download reports through to the caller rather than appearing to hang.
+      await for (final e in ghidraInstaller.install()) {
+        yield SignaturesProgress(e.message, done: e.done, total: e.total);
+      }
+      dir = _ghidraDir ?? ghidraInstaller.resolveInstallDir();
+    }
     if (dir == null) {
       throw StateError(
-        'GHIDRA_DIR is not set in resect.config. Re-run the Ghidra '
-        'module install to populate it.',
+        'Ghidra is not available and could not be installed automatically. '
+        'Set GHIDRA_DIR in resect.config to a directory containing '
+        'support/analyzeHeadless.',
       );
     }
     yield const SignaturesProgress(
@@ -311,4 +333,41 @@ class SignaturesService {
 
   Future<String> _hashFile(File f) async =>
       sha256.convert(await f.readAsBytes()).toString();
+}
+
+/// Throws unless [path] is a readable ELF file.
+///
+/// Nothing checked this. Handing Ghidra a `.repl` — a mistake of one click in
+/// the file picker, since a project carries both — produced a successful
+/// `analyzeHeadless` run over a text file, no `program_info.json`, and a
+/// failure whose message was forty lines of Ghidra's script search path. The
+/// four magic bytes are cheap and the answer is unambiguous.
+void assertIsElf(String path) {
+  final file = File(path);
+  if (!file.existsSync()) {
+    throw SignaturesException('Firmware file not found: $path');
+  }
+  final RandomAccessFile handle;
+  try {
+    handle = file.openSync();
+  } on FileSystemException catch (e) {
+    throw SignaturesException('Cannot read $path: ${e.osError?.message ?? e}');
+  }
+  try {
+    final magic = handle.readSync(4);
+    if (magic.length < 4 ||
+        magic[0] != 0x7f ||
+        magic[1] != 0x45 || // E
+        magic[2] != 0x4c || // L
+        magic[3] != 0x46) {
+      // 0x46
+      throw SignaturesException(
+        'Not an ELF file: ${p.basename(path)}. Resect needs the compiled '
+        'firmware (.elf) here — a .repl is the platform description and goes '
+        'in the Platform slot.',
+      );
+    }
+  } finally {
+    handle.closeSync();
+  }
 }

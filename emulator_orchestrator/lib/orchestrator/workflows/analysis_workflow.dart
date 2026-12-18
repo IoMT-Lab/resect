@@ -33,8 +33,17 @@ class AnalysisWorkflow {
   /// Requests static analysis from the engine and parses the result.
   Future<CallGraph> generateCallGraph(String elfPath) async {
     try {
-      if (!callGraphSource.isConnected) {
-        throw AnalysisException('Call graph source not connected');
+      // Connect on demand. This used to throw if the source happened not to
+      // be connected yet, which made call-graph loading depend on something
+      // else having connected it first — in the app that was a side effect of
+      // the status-bar widget building. Owning it here removes the ordering
+      // dependency; `connect()` is a no-op for an already-connected source
+      // and for the in-process ones.
+      if (!callGraphSource.isConnected && !await callGraphSource.connect()) {
+        throw AnalysisException(
+            'Could not connect the call-graph source. With MODULE_GHIDRA=1 '
+            'this is the Ghidra path — check the install in Tools → System '
+            'Configuration.');
       }
       return await callGraphSource.getCallGraph(elfPath);
     } catch (e) {

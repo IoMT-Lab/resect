@@ -91,6 +91,9 @@ class SynthesizerWorkflow {
     required String elfPath,
     required String elfHash,
     required String baseImagePath,
+    /// The project's derived platform description. When given it is uploaded
+    /// in place of the bytes at [baseImagePath], which is only ever read.
+    String? replContent,
     String? vectorTableOffset,
     String? startFrom,
     List<String>? endAt,
@@ -100,7 +103,6 @@ class SynthesizerWorkflow {
     Map<String, int> hookOverrides = const {},
     Map<String, String> hookOverrideScopes = const {},
     Map<String, String> resolvedHooks = const {},
-    Map<String, HookSpec> commsHooks = const {},
     Map<String, HookBinding> hookBindings = const {},
     List<SymbolGroup> symbolGroups = const [],
     Map<String, GroupOverrideState> groupOverrides = const {},
@@ -293,27 +295,6 @@ class SynthesizerWorkflow {
       }
     }
 
-    // Pre-seed comms-bus hooks (one per virtualized/assigned symbol). Comms
-    // hooks carry a per-protocol scope so all hooks of a protocol share
-    // Python globals (Workstream B). They're marked overridden so the
-    // synthesizer never iterates alternatives for these symbols.
-    for (final entry in commsHooks.entries) {
-      if (overriddenSymbols.contains(entry.key)) continue; // forced override wins
-      final hookName = '${entry.key}_comms';
-      definedHooks[hookName] = entry.value.code;
-      hookScopes[hookName] = entry.value.scope;
-      hookMap[entry.key] = hookName;
-      overriddenSymbols.add(entry.key);
-      recordAttempt(
-          entry.key,
-          ManifestAttempt(
-            code: entry.value.code,
-            kind: ManifestDecisionKind.comms,
-            source: 'comms:${entry.value.scope ?? "unscoped"}',
-            scope: entry.value.scope,
-          ));
-      print('[Synthesizer] Pre-seeded comms hook for "${entry.key}" (scope ${entry.value.scope})');
-    }
 
     // Pre-seed previously resolved hooks (warm start). Overrides + comms take precedence.
     for (final entry in resolvedHooks.entries) {
@@ -364,7 +345,8 @@ class SynthesizerWorkflow {
         // have already paused execution mid-firmware.
         await _renodeOp('reset', emulationController.reset);
         await Future.delayed(const Duration(milliseconds: 500));
-        await _loadFirmwareWithRetry(baseImagePath, elfPath);
+        await _loadFirmwareWithRetry(baseImagePath, elfPath,
+            replContent: replContent);
 
         if (memoryMapPath != null && memoryMapPath.isNotEmpty) {
           await _renodeOp('loadMemoryMap',
@@ -835,7 +817,8 @@ class SynthesizerWorkflow {
     }
   }
 
-  Future<void> _loadFirmwareWithRetry(String baseImagePath, String elfPath) async {
+  Future<void> _loadFirmwareWithRetry(String baseImagePath, String elfPath,
+      {String? replContent}) async {
     const maxRetries = 3;
     const retryDelay = Duration(seconds: 2);
 
@@ -843,7 +826,9 @@ class SynthesizerWorkflow {
     for (var attempt = 0; attempt < maxRetries; attempt++) {
       try {
         await _renodeOp(
-            'load', () => emulationController.load(baseImagePath, elfPath));
+            'load',
+            () => emulationController.load(baseImagePath, elfPath,
+                replContent: replContent));
         return;
       } catch (e) {
         lastError = e;

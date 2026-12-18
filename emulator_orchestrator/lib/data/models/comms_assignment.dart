@@ -2,56 +2,54 @@
 ///
 /// Resect's Comms tab groups firmware functions by the bus protocol they
 /// drive (i2c / spi / uart), plus a catch-all `unclassified` bucket for
-/// protocol-matched-but-ambiguous symbols and for user-moved items. The
-/// `protocol` field determines the Renode `scope` used when the hook is
-/// applied (one scope per protocol — see the design intent in the migration
-/// plan). `role` is nullable because the unclassified bucket and ambiguous
-/// matches have no resolved role yet.
+/// protocol-matched-but-ambiguous symbols and for user-moved items.
+///
+/// The classification no longer drives hooks. Under the modeled-peripheral
+/// model the firmware's own driver runs against a Renode peripheral, so there
+/// is nothing to intercept; what the classification is *for* is corroborating
+/// which peripherals the firmware actually uses, and naming the symbols that
+/// exercise them. See `services/platform/peripheral_matcher.dart`, which uses
+/// it to narrow the catalog.
 class CommsAssignment {
   final CommsClass protocol;
-  final CommsRole? role;
 
-  const CommsAssignment({required this.protocol, this.role});
+  const CommsAssignment({required this.protocol});
 
-  CommsAssignment copyWith({CommsClass? protocol, CommsRole? role, bool clearRole = false}) =>
+  CommsAssignment copyWith({CommsClass? protocol}) =>
+      CommsAssignment(protocol: protocol ?? this.protocol);
+
+  Map<String, dynamic> toJson() => {'protocol': protocol.name};
+
+  /// Tolerant of values this build does not know.
+  ///
+  /// A strict `byName` here made a shrinking [CommsClass] turn every existing
+  /// `.emu` into a generic load failure, and the field is advisory — losing
+  /// one symbol's bucket is not worth refusing to open the project. Projects
+  /// written before the hook-based model was removed also carry a `role`,
+  /// which is read and discarded.
+  factory CommsAssignment.fromJson(Map<String, dynamic> json) =>
       CommsAssignment(
-        protocol: protocol ?? this.protocol,
-        role: clearRole ? null : (role ?? this.role),
-      );
-
-  Map<String, dynamic> toJson() => {
-        'protocol': protocol.name,
-        if (role != null) 'role': role!.name,
-      };
-
-  factory CommsAssignment.fromJson(Map<String, dynamic> json) => CommsAssignment(
-        protocol: CommsClass.values.byName(json['protocol'] as String),
-        role: json['role'] != null
-            ? CommsRole.values.byName(json['role'] as String)
-            : null,
+        protocol: CommsClass.values.firstWhere(
+          (c) => c.name == json['protocol'],
+          orElse: () => CommsClass.unclassified,
+        ),
       );
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      (other is CommsAssignment && other.protocol == protocol && other.role == role);
+      (other is CommsAssignment && other.protocol == protocol);
 
   @override
-  int get hashCode => Object.hash(protocol, role);
+  int get hashCode => protocol.hashCode;
 
   @override
-  String toString() => 'CommsAssignment(protocol: ${protocol.name}, role: ${role?.name})';
+  String toString() => 'CommsAssignment(protocol: ${protocol.name})';
 }
 
 /// The four classification buckets surfaced in the Comms tab.
 ///
-/// `i2c`/`spi`/`uart` are real comms protocols, each backed by a single
-/// Renode scope ('i2c'/'spi'/'uart'). `unclassified` is a catch-all for
-/// symbols whose protocol-substring match was ambiguous or that the user
-/// moved here — it has no Python interface and can't be virtualized.
+/// `i2c`/`spi`/`uart` are real comms protocols; `unclassified` is a catch-all
+/// for symbols whose protocol-substring match was ambiguous or that the user
+/// moved here.
 enum CommsClass { i2c, spi, uart, unclassified }
-
-/// Direction of a comms call — read (peripheral → firmware) or write
-/// (firmware → peripheral). Roles are derived from the symbol name where
-/// possible; null role means the heuristic couldn't tell.
-enum CommsRole { read, write }

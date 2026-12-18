@@ -5,7 +5,7 @@ import 'emulator.dart';
 /// fields it needs from the UI's `CommsProtocolConfig`. Defining a
 /// record-typed alias here keeps the orchestrator free of any UI
 /// import: callers (UI / CLI / tests) build this map themselves.
-typedef CommsProtocolStatus = ({bool virtualized, int port});
+typedef CommsProtocolStatus = ({bool attached, int port});
 
 /// Single read-only projection of every project-level overlay that
 /// affects hook selection for a firmware, consumed by:
@@ -73,7 +73,6 @@ class HookDecision {
     this.fidelity,
     this.provenance,
     this.protocol,
-    this.role,
     this.port,
     this.preferredArtifactId,
   });
@@ -118,13 +117,19 @@ class HookDecision {
   /// `kind == comms`.
   final String? protocol;
 
-  /// Comms role — `read` / `write` — or null if the protocol-match
-  /// was role-ambiguous. Only set for `kind == comms`.
-  final String? role;
-
-  /// UDP port the comms-bus server listens on for this protocol.
-  /// Only set for `kind == comms`; comes from the per-project
+  /// TCP port of this protocol's peripheral endpoint — the socket
+  /// terminal Renode opens, which Resect connects to. Only set for
+  /// `kind == comms`; comes from the per-project
   /// `CommsProtocolConfig.port`.
+  ///
+  /// `role` used to sit beside this, carrying `read`/`write` scraped
+  /// from the symbol name. Its only consumer was the forwarding-hook
+  /// lookup `'<protocol>_<role>'`, which no longer exists, and it was
+  /// unreliable: `_matchRole` compared tokens exactly against
+  /// {receive, recv, read, get} / {transmit, write, send, put}, so the
+  /// C stdio convention (`putc`, `puts`, `getc`) and the universal
+  /// `tx`/`rx` both missed. On DispensingCabinet it was null for every
+  /// one of the six UART symbols.
   final int? port;
 
   /// Soft re-order hint from `hookPreferences[symbol]`. Set
@@ -146,7 +151,6 @@ class HookDecision {
         fidelity: fidelity,
         provenance: provenance,
         protocol: protocol,
-        role: role,
         port: port,
         preferredArtifactId:
             preferredArtifactId ?? this.preferredArtifactId,
@@ -161,7 +165,6 @@ class HookDecision {
         if (fidelity != null) 'fidelity': fidelity,
         if (provenance != null) 'provenance': provenance,
         if (protocol != null) 'protocol': protocol,
-        if (role != null) 'role': role,
         if (port != null) 'port': port,
         if (preferredArtifactId != null)
           'preferred_artifact_id': preferredArtifactId,
@@ -180,10 +183,11 @@ enum HookDecisionKind {
   /// the override causes an unhandled access.
   override,
 
-  /// Comms-bus hook derived from `Emulator.commsAssignments[symbol]`
-  /// plus the matching `CommsProtocolConfig` (must be virtualized).
-  /// Pre-seeded with the protocol's scope so the per-protocol
-  /// Python globals are shared.
+  /// A symbol that drives a bus Resect has a host-side device
+  /// attached to — `Emulator.commsAssignments[symbol]` plus a
+  /// `CommsProtocolConfig` with `attached` set. Carries no body: the
+  /// firmware's own driver runs against a modeled peripheral, so
+  /// there is nothing to pre-seed.
   comms,
 
   /// `Emulator.hooks[symbol]` — warm-start body preserved from the
@@ -230,20 +234,21 @@ HookDecisionState buildHookDecisionState({
     seen.add(entry.key);
   }
 
-  // 2) Comms hooks — pre-seeded only when the protocol is
-  //    virtualized. The body itself is materialised by HookCatalog
-  //    at synthesis time; the projection just captures the
-  //    protocol/role/port triple.
+  // 2) Comms symbols — recorded only when a host-side device is
+  //    attached to that protocol's endpoint. No body is pre-seeded:
+  //    the firmware's own driver runs against a modeled peripheral,
+  //    so there is nothing to intercept. The projection exists so the
+  //    LLM prompt and the round reports can say which symbols drive a
+  //    bus Resect is connected to.
   for (final entry in emulator.commsAssignments.entries) {
     if (seen.contains(entry.key)) continue;
     if (entry.value.protocol == CommsClass.unclassified) continue;
     final cfg = commsConfigs[entry.value.protocol];
-    if (cfg == null || !cfg.virtualized) continue;
+    if (cfg == null || !cfg.attached) continue;
     byCommSymbol[entry.key] = HookDecision(
       symbol: entry.key,
       kind: HookDecisionKind.comms,
       protocol: entry.value.protocol.name,
-      role: entry.value.role?.name,
       port: cfg.port,
       scope: entry.value.protocol.name,
     );

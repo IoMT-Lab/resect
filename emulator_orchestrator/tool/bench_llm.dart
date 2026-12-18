@@ -34,10 +34,10 @@ const _dbPath =
     '/home/evan/.config/call_graph_viewer/artifact_library/artifacts.db';
 
 class _RunStats {
-  int thinkingChunks = 0;
-  int responseChunks = 0;
-  String doneReason = '(none)';
-  int responseTokens = 0;
+  var thinkingChunks = 0;
+  var responseChunks = 0;
+  var doneReason = '(none)';
+  var responseTokens = 0;
   final buf = StringBuffer();
   late Duration wall;
 }

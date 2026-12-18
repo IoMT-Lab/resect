@@ -22,13 +22,19 @@ void main() {
       );
       expect(
         hook.code,
-        contains('cpu.SetRegister(0, RegisterValue.Create(value, 64))'),
+        contains('cpu.SetRegisterUlong(0, value)'),
         reason: 'helper definition should set R0 (ARM ABI return register)',
       );
+      // resect_hooks 1.6.1 (hooks-dart 1d9e6ac) changed how the return itself
+      // is performed: instead of assigning PC = LR, it writes 0x4770 (Thumb
+      // `BX LR`) into memory at the current PC and lets the CPU execute it.
+      // That PERMANENTLY rewrites the hooked function's first instruction —
+      // verified by experiment, see TODO.txt. Pinned here so a future change
+      // to the return mechanism is noticed rather than shipped silently.
       expect(
         hook.code,
-        contains('cpu.PC = cpu.LR'),
-        reason: 'helper definition should jump to LR (return to caller)',
+        contains('cpu.Bus.WriteWord(cpu.PC, 0x4770)'),
+        reason: 'helper definition should return via an in-place BX LR patch',
       );
     });
 
@@ -56,21 +62,22 @@ void main() {
         'read',
         'write',
         'increment',
-        'i2c_read',
-        'i2c_write',
       ]));
+      // The i2c_*/uart_* forwarding descriptors are gone with the UDP comms
+      // path: the firmware's own driver now runs against a modeled
+      // peripheral, so there is no transaction to forward.
+      expect(kinds.where((k) => k.startsWith('i2c_') || k.startsWith('uart_')),
+          isEmpty);
     });
 
     test('unknown kind throws ArgumentError', () {
       expect(() => catalog.build('nonexistent'), throwsArgumentError);
     });
 
-    test('stateful and i2c builders attach the expected scope', () {
+    test('stateful builders attach the expected scope', () {
       expect(catalog.build('read', {'scope': 'reg'}).scope, 'reg');
       expect(catalog.build('write', {'scope': 'reg', 'value': 1}).scope, 'reg');
       expect(catalog.build('increment', {'scope': 'reg'}).scope, 'reg');
-      expect(catalog.build('i2c_read', {'port': 1234}).scope, 'i2c');
-      expect(catalog.build('i2c_write', {'port': 1234}).scope, 'i2c');
     });
   });
 }

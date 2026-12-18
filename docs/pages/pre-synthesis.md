@@ -142,17 +142,15 @@ over the same symbol list and answer different questions.
 interface; the implementation both surfaces instantiate is
 `NamePatternCommsClassifier` (same file). It tokenizes each
 symbol name and assigns a [comms class](@ref gloss_comms_class) — `i2c`,
-`spi`, `uart`, `unclassified` — plus a read/write role. Its output feeds
-@ref comms_virtualization, which hooks a whole protocol coherently instead
-of stubbing bus functions one at a time. Both surfaces run it through the
-shared merge in `services/comms/comms_assignment_merge.dart` — the UI on
-every graph load, the CLI at the start of `synthesize` and `autotune` —
-with the project's existing assignments always winning over fresh
-suggestions. Comms-assigned symbols are then
-*excluded* from object grouping — the bus mechanism must not be split across
-peripheral objects. (The template classifier below still runs over them, but
-the comms pre-seed layer outranks any binding at run time, so its verdict on a
-bus symbol never takes effect; see @ref hook_overlays.)
+`spi`, `uart`, `unclassified`. Its output is evidence, not a hook plan: it
+corroborates which peripherals the firmware uses, and it narrows peripheral
+discovery, where register offsets alone cannot tell a UART from a watchdog
+(@ref comms_virtualization). Both surfaces run it through the shared merge in
+`services/comms/comms_assignment_merge.dart` — the UI on every graph load,
+the CLI at the start of `synthesize` and `autotune` — with the project's
+existing assignments always winning over fresh suggestions. Symbols driving a
+bus with a host device attached are *excluded* from object grouping: grouping
+would stub them, cutting the driver off from its peripheral.
 
 ### The object-group classifier: "which symbols are one peripheral?"
 

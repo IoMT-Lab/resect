@@ -1,9 +1,11 @@
 import 'package:uuid/uuid.dart';
 
+import '../../orchestrator/comms/comms_config.dart';
 import 'call_graph.dart';
 import 'comms_assignment.dart';
 import 'hook_binding.dart';
 import 'last_run_insight.dart';
+import 'platform_spec.dart';
 import 'round_snapshot.dart';
 import 'symbol_group.dart';
 import 'synthesizer_result.dart';
@@ -103,6 +105,27 @@ class Emulator {
   /// not surfaced in the Comms tab.
   final Map<String, CommsAssignment> commsAssignments;
 
+  /// Per-protocol endpoint configuration: which port each bus's socket
+  /// terminal is on, which host-side device is attached to it, and whether
+  /// anything is attached at all.
+  ///
+  /// Persisted because it is part of the project, not of a session. It was
+  /// not before: ports and handler choices lived only in a Riverpod
+  /// `StateProvider` and were lost on every restart, which was survivable
+  /// when the config only picked a UDP port for a throwaway stub server and
+  /// is not now that the platform *is* the artifact. Empty means "use the
+  /// defaults" — see `defaultsFor`.
+  final Map<CommsClass, CommsProtocolConfig> commsConfigs;
+
+  /// Peripherals this project adds on top of [baseImagePath], plus the
+  /// derived `.repl` they render into.
+  ///
+  /// [baseImagePath] is read-only input and is never written: one `.repl` is
+  /// routinely shared by several projects, so mutating it would change every
+  /// project pointing at it. All derived platform content lives here, in the
+  /// `.emu`. See [PlatformSpec].
+  final PlatformSpec platform;
+
   /// LLM-generated advisory text for the most-recently-generated
   /// insight. Cached against [SynthesizerResult.manifest]'s
   /// `synthesizerRunId`; goes stale when [synthesisResult] changes
@@ -145,6 +168,8 @@ class Emulator {
     this.synthesisResult,
     this.executedSymbols = const {},
     this.commsAssignments = const {},
+    this.commsConfigs = const {},
+    this.platform = const PlatformSpec(),
     this.lastRunInsight,
     this.roundSnapshots = const [],
     this.roundSnapshotCap = defaultSnapshotCap,
@@ -216,6 +241,13 @@ class Emulator {
             ?.map((k, v) =>
                 MapEntry(k, CommsAssignment.fromJson(v as Map<String, dynamic>))) ??
         <String, CommsAssignment>{};
+    final commsConfigs = json['comms_configs'] != null
+        ? commsConfigsFromJson(
+            (json['comms_configs'] as Map).cast<String, dynamic>())
+        : const <CommsClass, CommsProtocolConfig>{};
+    final platform = json['platform'] != null
+        ? PlatformSpec.fromJson(json['platform'] as Map<String, dynamic>)
+        : const PlatformSpec();
     final lastRunInsightJson =
         json['last_run_insight'] as Map<String, dynamic>?;
     final roundSnapshots = (json['round_snapshots'] as List<dynamic>?)
@@ -251,6 +283,8 @@ class Emulator {
           : null,
       executedSymbols: executedSymbols,
       commsAssignments: commsAssignments,
+      commsConfigs: commsConfigs,
+      platform: platform,
       lastRunInsight: lastRunInsightJson != null
           ? LastRunInsight.fromJson(lastRunInsightJson)
           : null,
@@ -290,6 +324,8 @@ class Emulator {
       if (executedSymbols.isNotEmpty) 'executed_symbols': executedSymbols.toList(),
       if (commsAssignments.isNotEmpty)
         'comms_assignments': commsAssignments.map((k, v) => MapEntry(k, v.toJson())),
+      if (commsConfigs.isNotEmpty) 'comms_configs': commsConfigsToJson(commsConfigs),
+      if (!platform.isEmpty) 'platform': platform.toJson(),
       if (lastRunInsight != null) 'last_run_insight': lastRunInsight!.toJson(),
       if (roundSnapshots.isNotEmpty)
         'round_snapshots': roundSnapshots.map((s) => s.toJson()).toList(),
@@ -324,6 +360,8 @@ class Emulator {
     bool clearSynthesisResult = false,
     Set<String>? executedSymbols,
     Map<String, CommsAssignment>? commsAssignments,
+    Map<CommsClass, CommsProtocolConfig>? commsConfigs,
+    PlatformSpec? platform,
     LastRunInsight? lastRunInsight,
     bool clearLastRunInsight = false,
     List<RoundSnapshot>? roundSnapshots,
@@ -352,6 +390,8 @@ class Emulator {
           clearSynthesisResult ? null : (synthesisResult ?? this.synthesisResult),
       executedSymbols: executedSymbols ?? this.executedSymbols,
       commsAssignments: commsAssignments ?? this.commsAssignments,
+      commsConfigs: commsConfigs ?? this.commsConfigs,
+      platform: platform ?? this.platform,
       lastRunInsight: clearLastRunInsight
           ? null
           : (lastRunInsight ?? this.lastRunInsight),

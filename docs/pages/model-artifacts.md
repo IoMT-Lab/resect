@@ -35,10 +35,26 @@ The `Artifacts` table is the heart of the model. Each row is one reusable
 | `artifactData` | The Python source of the hook. |
 | `artifactType` | What kind of artifact this is (today: `renode_hook`). |
 | `origin` | `default` = seeded from the built-in catalog; `user` = authored in this install (by a person *or* by the LLM). |
-| `name` | Optional human-readable label. |
+| `name` | The artifact's **authoritative human identifier** — what every surface displays. Set by the author: the Hook Database "New hook" dialog (required) or the auto-tune LLM when it writes a hook. **Nullable**, and null today for the 8 seeded defaults, the synthesizer's LLM fallback, and classifier-seeded hooks. |
 | `architecture` | `ARM`, `x86_64`, or null when the body is arch-neutral. |
 | `targetSymbolName` | Non-null means "this is a replacement written for one specific function," e.g. an LLM-authored model of `bmp180_read_temp`. Null means it's a generic template. |
 | `intrinsicScore` | The [intrinsic score](@ref gloss_intrinsic_score): a 0.0–1.0 suitability floor used to rank candidates when no project [binding](@ref gloss_binding) exists. |
+
+### `name` vs the derived label
+
+`name` is the one stored identity. When it is null, surfaces fall back
+to a **derived label** — a display string reverse-engineered from the
+hook body by regex (`Return 0` from `Create(0,`, `Stateful read
+(default 0)` from `getVariable('value', 0)`, else the body's last line
+truncated). The derived label is **not stored and not authoritative**;
+it exists only so the nameless defaults aren't blank. Every display uses
+the same precedence: **`name ?? derivedLabel`** — the Hook Database list
+and viewer, the call-graph metadata panel, the LLM advisor prompt's
+"Available hook artifacts" catalog, and the auto-tune report labels
+(`artifactLabelsFor`). The derivation currently has three copies
+(`recommendation_service.hookArtifactLabel`, and private `_hookLabel`
+copies in `hook_database_dialog.dart` and `metadata_panel.dart`) — a
+known consolidation debt (see TODO.txt).
 
 Deduplication of bodies is the caller's job (`findArtifactByBody`), and
 only two of the five insert sites do it today — the synthesizer's LLM

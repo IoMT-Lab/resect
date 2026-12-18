@@ -1,8 +1,8 @@
 import 'package:emulator_orchestrator/data/models/symbol_group.dart';
 import 'package:emulator_orchestrator/data/models/synthesis_manifest.dart';
+import 'package:emulator_orchestrator/orchestrator/workflows/synthesizer_workflow.dart';
 import 'package:emulator_orchestrator/services/hooks/hook_catalog.dart';
 import 'package:emulator_orchestrator/services/hooks/symbol_group_classifier.dart';
-import 'package:emulator_orchestrator/orchestrator/workflows/synthesizer_workflow.dart';
 import 'package:test/test.dart';
 
 void main() {

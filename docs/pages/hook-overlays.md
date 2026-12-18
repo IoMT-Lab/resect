@@ -59,14 +59,17 @@ hooks are pre-seeded in this order:
 
 1. **Overrides** — installed first, recorded in the
    [manifest](@ref gloss_manifest) with source `user.hookOverrides`.
-2. **Comms hooks** — the forwarding hooks from
-   @ref comms_virtualization. They respect overrides but replace anything
-   else on their symbols.
-3. **Warm-start `hooks`** — everything left over from last time, lowest
+2. **Warm-start `hooks`** — everything left over from last time, lowest
    priority of the pre-seeded layers.
-4. **Forced object groups** — every scope `groupOverrides` marks `forced`
+3. **Forced object groups** — every scope `groupOverrides` marks `forced`
    gets its coherent member hooks installed proactively, skipping members
-   an override or comms hook already claimed (see @ref symbol_groups).
+   an override already claimed (see @ref symbol_groups).
+
+There is no comms layer any more. Bus symbols get no hook at all: their
+peripheral is modeled, so the firmware's own driver runs
+(@ref comms_virtualization). They are still recorded in the decision state
+so the reports and the LLM prompt can name them, and they are kept out of
+object grouping, which would stub them.
 
 Then, *during* the run, each pause is triaged before any ranking: a fault
 at a symbol whose *forced override* is installed fails the run on the spot
@@ -125,6 +128,6 @@ All of it is persisted in the `.emu` — see @ref model_projects.
 
 Overrides force (and can fail a run), preferences nudge (and can't),
 bindings score, group overrides steer whole objects, warm-start caches.
-Pre-seed order: overrides → comms → warm start → forced groups; at each
-pause: failed-override bailout → group escalation → preference → best
-score → LLM.
+Pre-seed order: overrides → warm start → forced groups; at each pause:
+failed-override bailout → group escalation → preference → best score → LLM.
+Bus symbols sit outside all of it — their peripheral is modeled.

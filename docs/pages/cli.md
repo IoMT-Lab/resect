@@ -34,7 +34,10 @@ and print it (`--format json|summary`). Also registers the firmware in the
 Prints the result (with [fidelity](@ref gloss_fidelity) metrics) as JSON.
 Bus functions are classified up front exactly the way the UI does it
 (@ref comms_virtualization), and `--comms <csv|none>` picks which protocols
-to virtualize as a unit (default `i2c,uart,spi`). `--save-emulator`
+are in play (default `i2c,uart,spi`). Classification no longer installs
+hooks; it says which firmware routines drive which bus, and whether Resect
+attaches a host-side device to that bus's endpoint comes from the project's
+saved configuration. `--save-emulator`
 persists the resolved hooks, the comms assignments, and the call graph as a
 project you can open in the UI — or feed straight to `autotune`.
 `--max-iterations` caps the loop (default 500).
@@ -63,7 +66,7 @@ that change behavior rather than paths:
 | `--max-iterations <n>` | 500 | Synthesizer iteration cap per round |
 | `--max-recs <n>` | 10 | Recommendations the model may emit per round (the schema's `maxItems`) |
 | `--stagnant-limit <n>` | 2 | Consecutive stagnant rounds before stopping with `noCoverageProgress` |
-| `--comms <csv\|none>` | `i2c,uart,spi` | Protocols to virtualize as a unit (@ref comms_virtualization) |
+| `--comms <csv\|none>` | `i2c,uart,spi` | Protocols to classify and configure endpoints for (@ref comms_virtualization) |
 | `--save-comms` | off | Persist the merged comms assignments back into the `.emu`. By default classification is in-memory and the file is never written |
 | `--warm-start` | off | Seed each round with the previous round's resolved hooks. Default (cold start): every round re-synthesizes from the overlay set — independent, comparable rounds |
 | `--model <tag>` / `--host <h:p>` | `resect.config` | Ollama overrides |

@@ -103,6 +103,7 @@ class CorpusCli {
     ChipIdentity chip, {
     required bool assumeYes,
     bool skipPdf = false,
+    bool svdOnly = false,
   }) async {
     if (chip.corpusKey == null) {
       stderr.writeln('No vendor/family resolved for ${chip.label} — cannot '
@@ -115,15 +116,22 @@ class CorpusCli {
           'Supported vendors: see docs/pages/chip-corpus.md.');
       return false;
     }
-    if (skipPdf) {
+    // Filter the plan: --svd-only keeps just the register maps (fast,
+    // no multi-thousand-chunk SDK embed); --skip-pdf drops datasheets.
+    bool keep(FetchItem i) {
+      if (svdOnly) return i.kind == CorpusItemKind.svd;
+      if (skipPdf) {
+        return i.kind != CorpusItemKind.datasheetPdf &&
+            i.kind != CorpusItemKind.referenceManualPdf;
+      }
+      return true;
+    }
+
+    if (svdOnly || skipPdf) {
       plan = FetchPlan(
         corpusKey: plan.corpusKey,
         chip: plan.chip,
-        items: plan.items
-            .where((i) =>
-                i.kind != CorpusItemKind.datasheetPdf &&
-                i.kind != CorpusItemKind.referenceManualPdf)
-            .toList(),
+        items: plan.items.where(keep).toList(),
         notes: plan.notes,
       );
     }

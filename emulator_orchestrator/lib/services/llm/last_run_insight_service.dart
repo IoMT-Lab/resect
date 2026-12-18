@@ -279,14 +279,14 @@ class LastRunInsightService {
       // it kept treating as authoritative focus indicators).
       //
       // Comms pre-seeds are summarized as a count, not rendered
-      // row-by-row: a comms-virtualized firmware adds ~46 identical
+      // row-by-row: a comms-heavy firmware adds ~46 identical
       // rows the model is explicitly told to keep hands off, and on
       // a CPU-bound host every prompt token is round latency.
       final commsCount = manifest.decisions
           .where((d) => d.decisionKind == ManifestDecisionKind.comms)
           .length;
       if (commsCount > 0) {
-        buf.writeln('($commsCount comms-virtualized pre-seeds omitted '
+        buf.writeln('($commsCount comms pre-seeds omitted '
             '— covered as a bus, hands off)');
       }
       final orderedDecisions = _decisionsChronological(manifest)
@@ -352,7 +352,7 @@ class LastRunInsightService {
     buf.writeln('- Totals: ${overrides.length} forced overrides, '
         '${bindings.length} fidelity-scored bindings, '
         '${resolved.length} carryover hooks, '
-        '${comms.length} comms-virtualized symbols');
+        '${comms.length} comms symbols');
 
     // Per-symbol overlay state for the region the model reasons
     // about — halt-symbol neighborhood + coverage frontier. Counts
@@ -538,9 +538,8 @@ class LastRunInsightService {
         return '- `${d.symbol}` ← #${d.artifactId} (forced override'
             '${effect(d.artifactId)}$pref)';
       case HookDecisionKind.comms:
-        final role = d.role != null ? ' ${d.role}' : '';
-        return '- `${d.symbol}` (comms:${d.protocol}$role — virtualized '
-            'as a bus$pref)';
+        return '- `${d.symbol}` (comms:${d.protocol} — drives a modeled '
+            'peripheral$pref)';
       case HookDecisionKind.resolved:
         return '- `${d.symbol}` (carryover hook from a previous run$pref)';
       case HookDecisionKind.binding:
@@ -578,8 +577,8 @@ class LastRunInsightService {
     if (d == null) return null;
     switch (d.kind) {
       case HookDecisionKind.comms:
-        return 'comms:${d.protocol} — virtualized, do not force '
-            'individually';
+        return 'comms:${d.protocol} — drives a modeled peripheral, do '
+            'not hook individually';
       case HookDecisionKind.override:
         return 'already forced → #${d.artifactId}';
       case HookDecisionKind.resolved:

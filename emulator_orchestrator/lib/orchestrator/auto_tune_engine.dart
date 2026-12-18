@@ -182,12 +182,12 @@ class AutoTuneEngine {
     //     this, the frontier's callee-count ordering kept nominating
     //     the big wrappers we had already skipped while the real
     //     suspect sat lower in the list);
-    //   - comms-virtualized symbols (already covered as a bus).
+    //   - comms symbols on an attached bus (covered by the peripheral).
     const entryPoints = {'main', 'Reset_Handler', '_start'};
     final commsCovered = <String>{
       for (final e in project.commsAssignments.entries)
         if (e.value.protocol != CommsClass.unclassified &&
-            (commsConfigs[e.value.protocol]?.virtualized ?? false))
+            (commsConfigs[e.value.protocol]?.attached ?? false))
           e.key,
     };
     RoundFeedback buildFeedback({

@@ -107,6 +107,7 @@ class EmulationOrchestrator {
   Future<void> startEmulation({
     required String elfPath,
     String? baseImagePath,
+    String? replContent,
     String? startFrom,
     String? vectorTableOffset,
     List<String>? endAt,
@@ -115,7 +116,6 @@ class EmulationOrchestrator {
     Map<String, int> hookOverrides = const {},
     Map<String, String> hookOverrideScopes = const {},
     Map<String, String> resolvedHooks = const {},
-    Map<String, HookSpec> commsHooks = const {},
     String? memoryMapPath,
   }) async {
     final allHooks = await _resolveHookOverrides(
@@ -123,13 +123,13 @@ class EmulationOrchestrator {
     await emulationWorkflow.start(
       elfPath: elfPath,
       baseImagePath: baseImagePath,
+      replContent: replContent,
       vectorTableOffset: vectorTableOffset,
       startFrom: startFrom,
       endAt: endAt,
       initCommands: initCommands,
       pauseOnUnhandled: pauseOnUnhandled,
       resolvedOverrides: allHooks,
-      commsHooks: commsHooks,
       memoryMapPath: memoryMapPath,
     );
   }
@@ -142,6 +142,7 @@ class EmulationOrchestrator {
   Future<void> restartEmulation({
     required String elfPath,
     String? baseImagePath,
+    String? replContent,
     String? vectorTableOffset,
     String? startFrom,
     List<String>? endAt,
@@ -150,7 +151,6 @@ class EmulationOrchestrator {
     Map<String, int> hookOverrides = const {},
     Map<String, String> hookOverrideScopes = const {},
     Map<String, String> resolvedHooks = const {},
-    Map<String, HookSpec> commsHooks = const {},
     String? memoryMapPath,
   }) async {
     final allHooks = await _resolveHookOverrides(
@@ -158,13 +158,13 @@ class EmulationOrchestrator {
     await emulationWorkflow.restart(
       elfPath: elfPath,
       baseImagePath: baseImagePath,
+      replContent: replContent,
       vectorTableOffset: vectorTableOffset,
       startFrom: startFrom,
       endAt: endAt,
       initCommands: initCommands,
       pauseOnUnhandled: pauseOnUnhandled,
       resolvedOverrides: allHooks,
-      commsHooks: commsHooks,
       memoryMapPath: memoryMapPath,
     );
   }
@@ -226,6 +226,7 @@ class EmulationOrchestrator {
   Future<SynthesizerResult> runSynthesizer({
     required String elfPath,
     required String baseImagePath,
+    String? replContent,
     required String elfHash,
     String? vectorTableOffset,
     String? startFrom,
@@ -236,7 +237,6 @@ class EmulationOrchestrator {
     Map<String, int> hookOverrides = const {},
     Map<String, String> hookOverrideScopes = const {},
     Map<String, String> resolvedHooks = const {},
-    Map<String, HookSpec> commsHooks = const {},
     Map<String, HookBinding> hookBindings = const {},
     List<SymbolGroup> symbolGroups = const [],
     Map<String, GroupOverrideState> groupOverrides = const {},
@@ -247,6 +247,7 @@ class EmulationOrchestrator {
       elfPath: elfPath,
       elfHash: elfHash,
       baseImagePath: baseImagePath,
+      replContent: replContent,
     vectorTableOffset: vectorTableOffset,
       startFrom: startFrom,
       endAt: endAt,
@@ -256,7 +257,6 @@ class EmulationOrchestrator {
       hookOverrides: hookOverrides,
       hookOverrideScopes: hookOverrideScopes,
       resolvedHooks: resolvedHooks,
-      commsHooks: commsHooks,
       hookBindings: hookBindings,
       symbolGroups: symbolGroups,
       groupOverrides: groupOverrides,

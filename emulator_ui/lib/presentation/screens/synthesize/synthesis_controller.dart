@@ -13,11 +13,13 @@ import 'package:emulator_orchestrator/services/analysis/fidelity_calculator.dart
 import 'package:emulator_orchestrator/services/hooks/symbol_group_classifier.dart';
 import 'package:emulator_orchestrator/services/llm/llm_hook_generator.dart'
     show PlatformFacts;
+import 'package:emulator_orchestrator/services/platform/platform_materializer.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../providers/app_providers.dart';
 import '../../../providers/autosave_provider.dart';
+import '../../../providers/peripheral_discovery_provider.dart';
 import '../../../providers/comms_bus_provider.dart';
 import '../../../providers/comms_config_providers.dart';
 import '../../../providers/comms_session_scope.dart';
@@ -39,16 +41,82 @@ class SynthesisController {
   StreamSubscription? _pauseSub;
 
   /// Comms session owned by [runWithResolvedHooks] — that path starts
-  /// emulation and returns while the firmware keeps running, so its bus
-  /// servers must outlive the method. Released on reset/dispose/next run.
+  /// emulation and returns while the firmware keeps running, so its links
+  /// must outlive the method. Released on reset/dispose/next run.
   CommsSessionScope? _ownedCommsSession;
+
+  /// What to boot, and what to run after it loads.
+  ///
+  /// The project's platform — the peripherals it added on top of the base
+  /// `.repl` — is rendered into a derived description and uploaded in place of
+  /// the base file's bytes, which are never written. Endpoint wiring
+  /// (`CreateServerSocketTerminal`, `connector Connect`) is derived from the
+  /// same model and appended to the run's init commands, because a `.repl`
+  /// only declares a peripheral; connecting it is a runtime Monitor command.
+  ///
+  /// Without this the UI booted the base `.repl` and every peripheral the
+  /// project had discovered was silently absent.
+  ({String? replContent, List<String> initCommands}) _materialize(
+    Emulator emulator,
+    List<String>? configInitCommands,
+  ) {
+    final path = emulator.baseImagePath;
+    final baseText = (path != null && File(path).existsSync())
+        ? File(path).readAsStringSync()
+        : '';
+    if (emulator.platform.isEmpty || baseText.isEmpty) {
+      return (replContent: null, initCommands: configInitCommands ?? const []);
+    }
+    final materialized =
+        materializePlatform(emulator: emulator, baseReplText: baseText);
+    for (final d in materialized.drift) {
+      debugPrint('Platform drift: $d');
+    }
+    return (
+      replContent: materialized.replText,
+      initCommands: [
+        ...?configInitCommands,
+        ...materialized.endpointCommands,
+      ],
+    );
+  }
+
+  /// Runs peripheral discovery before a run when the project has no platform
+  /// of its own, and adds whatever the evidence settles on.
+  ///
+  /// This is what `resect-cli synthesize` does, and the two surfaces have to
+  /// agree: with no peripheral at the addresses the firmware drives, its very
+  /// first MMIO access is unhandled and synthesis stubs the driver. On
+  /// DispensingCabinet that is the difference between 3 hooks at 62% fidelity
+  /// and 0 hooks at 100%.
+  ///
+  /// Only proposals with no ambiguity are applied — the same rule the CLI
+  /// uses — so this never quietly picks between two candidates on the user's
+  /// behalf. A project that already has peripherals is left alone, so manual
+  /// choices in the Comms tab are never overwritten. Discovery failing is not
+  /// fatal: the run proceeds and stubs what it must, as it did before.
+  Future<Emulator> _discoverIfNeeded(Emulator emulator) async {
+    if (emulator.platform.peripherals.isNotEmpty) return emulator;
+    final discovery = ref.read(peripheralDiscoveryProvider.notifier);
+    await discovery.run();
+    final state = ref.read(peripheralDiscoveryProvider);
+    if (state is! DiscoveryDone) {
+      if (state is DiscoveryFailed) debugPrint('Discovery: ${state.message}');
+      return emulator;
+    }
+    final settled = state.report.settled;
+    if (settled.isEmpty) return emulator;
+    discovery.accept(settled.map((p) => p.peripheral));
+    debugPrint('Discovery: added ${settled.length} peripheral(s) '
+        'to the platform');
+    return ref.read(currentEmulatorProvider) ?? emulator;
+  }
 
   Future<CommsSessionScope> _acquireComms(Emulator emulator) =>
       CommsSessionScope.acquire(
         emulator: emulator,
         tabConfigs: ref.read(commsProtocolConfigProvider),
-        bus: ref.read(commsBusServiceProvider),
-        catalog: ref.read(hookCatalogProvider),
+        links: ref.read(commsLinkServiceProvider),
       );
 
   /// "Synthesize" path — clears visual state, (re)starts emulation, then runs
@@ -62,11 +130,12 @@ class SynthesisController {
   /// auto-tune rounds pass false so independent rounds don't overwrite
   /// `Emulator.hooks`.
   Future<void> startSynthesis(
-    Emulator emulator, {
+    Emulator startingEmulator, {
     Map<String, String> resolvedHooks = const {},
     CommsSessionScope? commsSession,
     bool persistResolvedHooks = true,
   }) async {
+    final emulator = await _discoverIfNeeded(startingEmulator);
     final orchestrator = ref.read(emulationOrchestratorProvider);
     final elfPath = emulator.elfFilePath!;
     final baseImagePath = emulator.baseImagePath!;
@@ -98,20 +167,20 @@ class SynthesisController {
     _ownedCommsSession = null;
     final ownComms = commsSession == null;
     final comms = commsSession ?? await _acquireComms(emulator);
-    final commsHooks = comms.hooks;
 
     try {
+      final boot = _materialize(emulator, config.initCommands);
       await orchestrator.restartEmulation(
         elfPath: elfPath,
         baseImagePath: baseImagePath,
+        replContent: boot.replContent,
         vectorTableOffset: config.vectorTableOffset,
         startFrom: config.startFrom,
-        initCommands: config.initCommands,
+        initCommands: boot.initCommands,
         pauseOnUnhandled: true,
         hookOverrides: hookOverrides,
         hookOverrideScopes: hookOverrideScopes,
         resolvedHooks: resolvedHooks,
-        commsHooks: commsHooks,
         memoryMapPath: config.memoryMapPath,
       );
 
@@ -141,28 +210,32 @@ class SynthesisController {
         firmwareSymbols:
             emulator.cachedCallGraph?.symbols.keys ?? const <String>[],
       );
-      // Object groups (peripheral member-function families), computed from the
-      // call graph. Comms symbols are excluded so grouping never touches the
-      // bus mechanism.
+      // Object groups (peripheral member-function families), computed from
+      // the call graph. Symbols driving a bus with a host device attached are
+      // excluded: their peripheral covers them, and grouping would stub them
+      // and cut the firmware's driver off from it.
       final symbolGroups =
           SymbolGroupClassifier(catalog: ref.read(hookCatalogProvider))
               .classify(
         emulator.cachedCallGraph?.symbols.keys ?? const <String>[],
-        exclude: commsHooks.keys.toSet(),
+        exclude: <String>{
+          for (final e in emulator.commsAssignments.entries)
+            if (comms.configs[e.value.protocol]?.attached ?? false) e.key,
+        },
       );
       await orchestrator.runSynthesizer(
         elfPath: elfPath,
         baseImagePath: baseImagePath,
+        replContent: boot.replContent,
         elfHash: elfHash,
         vectorTableOffset: config.vectorTableOffset,
         startFrom: config.startFrom,
         endAt: config.endAt,
-        initCommands: config.initCommands,
+        initCommands: boot.initCommands,
         hookPreferences: hookPreferences,
         hookOverrides: hookOverrides,
         hookOverrideScopes: hookOverrideScopes,
         resolvedHooks: resolvedHooks,
-        commsHooks: commsHooks,
         hookBindings: hookBindings,
         symbolGroups: symbolGroups,
         groupOverrides: emulator.groupOverrides,
@@ -179,7 +252,8 @@ class SynthesisController {
   /// "Run" path — execute with the emulator's existing resolved hooks (and
   /// forced overrides), no synthesis loop. Subscribes to pause events so the
   /// trace feed reflects them. Throws on failure.
-  Future<void> runWithResolvedHooks(Emulator emulator) async {
+  Future<void> runWithResolvedHooks(Emulator startingEmulator) async {
+    final emulator = await _discoverIfNeeded(startingEmulator);
     final orchestrator = ref.read(emulationOrchestratorProvider);
     final elfPath = emulator.elfFilePath!;
     final baseImagePath = emulator.baseImagePath!;
@@ -201,24 +275,24 @@ class SynthesisController {
     _subscribePauseEvents();
 
     // This path starts emulation and returns while the firmware keeps
-    // running, so the comms servers must outlive the method: the
-    // controller owns them until reset/dispose/the next run.
+    // running, so the comms links must outlive the method: the controller
+    // owns them until reset/dispose/the next run.
     await _ownedCommsSession?.release();
     _ownedCommsSession = await _acquireComms(emulator);
-    final commsHooks = _ownedCommsSession!.hooks;
 
+    final boot = _materialize(emulator, config.initCommands);
     await orchestrator.restartEmulation(
       elfPath: elfPath,
       baseImagePath: baseImagePath,
+      replContent: boot.replContent,
       vectorTableOffset: config.vectorTableOffset,
       startFrom: config.startFrom,
       endAt: config.endAt,
-      initCommands: config.initCommands,
+      initCommands: boot.initCommands,
       pauseOnUnhandled: config.pauseOnUnhandled,
       hookOverrides: hookOverrides,
       hookOverrideScopes: hookOverrideScopes,
       resolvedHooks: emulator.hooks,
-      commsHooks: commsHooks,
       memoryMapPath: config.memoryMapPath,
     );
   }

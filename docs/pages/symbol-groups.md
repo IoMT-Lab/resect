@@ -160,12 +160,11 @@ default.
 
 ## Relationship to comms
 
-[Comms virtualization](@ref gloss_comms_virtualization) is the other, older
-form of grouping — it maps i2c/spi/uart symbols onto a bus interface. Object
-grouping deliberately **excludes** every symbol the comms classifier already
-claimed, and the synthesizer never group-hooks a comms-virtualized symbol. So
-the two mechanisms never fight, and adding object groups cannot disturb the
-bus path.
+Bus symbols are handled by modeling the peripheral they drive
+(@ref gloss_comms_virtualization), not by hooking them. Object grouping
+deliberately **excludes** every symbol on a bus with a host device attached,
+because a group hook would stub the driver and cut it off from its
+peripheral. So the two mechanisms never fight.
 
 ## In short
 

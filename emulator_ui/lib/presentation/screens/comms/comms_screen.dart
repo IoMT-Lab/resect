@@ -1,22 +1,31 @@
 import 'package:emulator_orchestrator/data/models/call_graph.dart';
 import 'package:emulator_orchestrator/data/models/comms_assignment.dart';
+import 'package:emulator_orchestrator/data/models/platform_spec.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/comms_config.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/comms_link_service.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/comms_session.dart';
+import 'package:emulator_orchestrator/services/platform/peripheral_discovery.dart';
+import 'package:emulator_orchestrator/services/platform/peripheral_matcher.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme.dart';
 import '../../../providers/app_providers.dart';
+import '../../../providers/comms_bus_provider.dart';
 import '../../../providers/comms_config_providers.dart';
+import '../../../providers/peripheral_discovery_provider.dart';
+import 'peripheral_terminal.dart';
 
-/// COMMS tab — bus virtualization workspace.
+/// COMMS tab — bus endpoint workspace.
 ///
 /// Layout (mirrors the Call Graph toolbar pattern for the class selector):
 /// - Top bar with a class-selector dropdown (i2c / spi / uart / unclassified).
 /// - Two-pane main area:
-///   - Left: functions assigned to the selected class. Each row exposes the
-///     detected role and lets the user assign it explicitly or reassign the
-///     symbol to a different class.
-///   - Right: Python interface (UDP port + device handler + Virtualize
-///     toggle). Hidden for `unclassified` since that bucket has no protocol.
+///   - Left: functions assigned to the selected class, which the user can
+///     reassign. The classification no longer drives hooks; it says which
+///     firmware routines drive which bus.
+///   - Right: endpoint config (TCP port + host device + Attach) and a wiring
+///     readout. Hidden for `unclassified` since that bucket has no protocol.
 ///
 /// Bus-hook application and the UDP server lifecycle live in B3/B4 — for
 /// this slice the Virtualize toggle records intent but does not yet apply
@@ -341,8 +350,6 @@ class _TreeRow extends ConsumerWidget {
             ),
           ],
           const SizedBox(width: 12),
-          _RoleControl(symbol: entry.symbol, assignment: entry.assignment),
-          const SizedBox(width: 12),
           _ReassignButton(
             symbol: entry.symbol,
             currentClass: entry.assignment.protocol,
@@ -351,37 +358,6 @@ class _TreeRow extends ConsumerWidget {
       ),
     );
   }
-}
-
-class _RoleControl extends ConsumerWidget {
-  final String symbol;
-  final CommsAssignment assignment;
-  const _RoleControl({required this.symbol, required this.assignment});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) =>
-      DropdownButtonHideUnderline(
-        child: DropdownButton<CommsRole?>(
-          value: assignment.role,
-          dropdownColor: AppTheme.bgPanel,
-          style: const TextStyle(color: AppTheme.textPrimary, fontSize: 11),
-          isDense: true,
-          hint: const Text(
-            '— (assign role)',
-            style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
-          ),
-          items: const [
-            DropdownMenuItem(value: null, child: Text('—')),
-            DropdownMenuItem(value: CommsRole.read, child: Text('read')),
-            DropdownMenuItem(value: CommsRole.write, child: Text('write')),
-          ],
-          onChanged: (v) => _updateAssignment(
-            ref,
-            symbol,
-            assignment.copyWith(role: v, clearRole: v == null),
-          ),
-        ),
-      );
 }
 
 class _ReassignButton extends ConsumerWidget {
@@ -409,19 +385,22 @@ class _ReassignButton extends ConsumerWidget {
               ),
         ],
         onSelected: (newClass) {
-          // Moving to unclassified clears the role (no protocol → no role).
-          // Other moves preserve the role if set; user can re-pick after.
-          final current = ref.read(currentEmulatorProvider)?.commsAssignments[symbol];
+          final current =
+              ref.read(currentEmulatorProvider)?.commsAssignments[symbol];
           if (current == null) return;
-          final next = CommsAssignment(
-            protocol: newClass,
-            role: newClass == CommsClass.unclassified ? null : current.role,
-          );
-          _updateAssignment(ref, symbol, next);
+          _updateAssignment(ref, symbol, CommsAssignment(protocol: newClass));
         },
       );
 }
 
+/// Endpoint configuration for the selected protocol, plus a wiring readout.
+///
+/// This used to be the "Python interface" pane: a UDP port and a device
+/// handler for the forwarding hooks that replaced the firmware's driver.
+/// There are no forwarding hooks. The firmware's own driver runs against a
+/// modeled peripheral, Renode opens a socket terminal for it, and the only
+/// choice left here is whether Resect connects a host-side device to the far
+/// end of that terminal, and which one.
 class _PythonInterfacePane extends ConsumerWidget {
   final CommsClass selected;
   const _PythonInterfacePane({required this.selected});
@@ -429,35 +408,30 @@ class _PythonInterfacePane extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final configs = ref.watch(commsProtocolConfigProvider);
-    final config = configs[selected] ?? const CommsProtocolConfig();
+    final config = configs[selected] ??
+        CommsProtocolConfig(port: defaultPort(selected));
     final emulator = ref.watch(currentEmulatorProvider);
     final assignments = emulator?.commsAssignments ?? const {};
+    final links = ref.watch(commsLinkServiceProvider);
 
-    var readCount = 0;
-    var writeCount = 0;
-    var unmappedCount = 0;
-    for (final a in assignments.values) {
-      if (a.protocol != selected) continue;
-      switch (a.role) {
-        case CommsRole.read:
-          readCount++;
-        case CommsRole.write:
-          writeCount++;
-        case null:
-          unmappedCount++;
-      }
-    }
-    final fillCount = config.fillUnmappedWithReturnZero ? unmappedCount : 0;
-    final stagedTotal = readCount + writeCount + fillCount;
+    final symbolCount =
+        assignments.values.where((a) => a.protocol == selected).length;
+
+    // Peripherals in the project's platform that speak this protocol, and
+    // whether each actually has an endpoint Resect could connect to.
+    final peripherals = <PeripheralInstance>[
+      for (final p
+          in emulator?.platform.peripherals ?? const <PeripheralInstance>[])
+        if (protocolOfType(p.type) == selected) p,
+    ];
 
     return Container(
       color: AppTheme.bgPanel,
       padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: ListView(
         children: [
           Text(
-            'PYTHON INTERFACE — ${_classLabel(selected).toUpperCase()}',
+            'ENDPOINT — ${_classLabel(selected).toUpperCase()}',
             style: const TextStyle(
               color: AppTheme.textPrimary,
               fontSize: 11,
@@ -466,40 +440,42 @@ class _PythonInterfacePane extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 4),
-          const Text(
-            'All ${''}functions assigned to this class share one Renode scope; '
-            'multi-bus identity is carried via HID in the wire protocol.',
-            style: TextStyle(
+          Text(
+            "$symbolCount function${symbolCount == 1 ? '' : 's'} in this "
+            "class drive the firmware's own ${_classLabel(selected)} driver. "
+            'Resect does not replace them — it can attach a device to the '
+            "other end of the peripheral's endpoint.",
+            style: const TextStyle(
                 color: AppTheme.textMuted, fontSize: 11, height: 1.4),
           ),
           const SizedBox(height: 24),
           _ConfigField(
-            label: 'UDP port',
+            label: 'TCP port',
             child: SizedBox(
               width: 100,
               child: TextFormField(
+                key: ValueKey('port-$selected'),
                 initialValue: config.port.toString(),
                 keyboardType: TextInputType.number,
                 style: const TextStyle(
                     color: AppTheme.textPrimary, fontSize: 12),
                 decoration: const InputDecoration(
                   isDense: true,
-                  contentPadding: EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 8),
+                  contentPadding:
+                      EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   border: OutlineInputBorder(),
                 ),
                 onChanged: (v) {
                   final port = int.tryParse(v);
                   if (port == null) return;
-                  _updateConfig(
-                      ref, selected, config.copyWith(port: port));
+                  _updateConfig(ref, selected, config.copyWith(port: port));
                 },
               ),
             ),
           ),
           const SizedBox(height: 16),
           _ConfigField(
-            label: 'Device handler',
+            label: 'Host device',
             child: DropdownButtonHideUnderline(
               child: DropdownButton<CommsDeviceHandlerKind>(
                 value: config.handler,
@@ -512,8 +488,7 @@ class _PythonInterfacePane extends ConsumerWidget {
                 ],
                 onChanged: (v) {
                   if (v == null) return;
-                  _updateConfig(
-                      ref, selected, config.copyWith(handler: v));
+                  _updateConfig(ref, selected, config.copyWith(handler: v));
                 },
               ),
             ),
@@ -522,126 +497,184 @@ class _PythonInterfacePane extends ConsumerWidget {
           Row(
             children: [
               Switch(
-                value: config.virtualized,
-                onChanged: (v) => _updateConfig(
-                    ref, selected, config.copyWith(virtualized: v)),
+                value: config.attached,
+                onChanged: (v) =>
+                    _updateConfig(ref, selected, config.copyWith(attached: v)),
               ),
               const SizedBox(width: 8),
               Text(
-                'Virtualize ${_classLabel(selected)}',
+                'Attach a host device to ${_classLabel(selected)}',
                 style: const TextStyle(
                     color: AppTheme.textPrimary, fontSize: 12),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          _StagedHooksPanel(
-            virtualized: config.virtualized,
-            port: config.port,
-            readCount: readCount,
-            writeCount: writeCount,
-            fillCount: fillCount,
-            unmappedCount: unmappedCount,
-            fillEnabled: config.fillUnmappedWithReturnZero,
-            stagedTotal: stagedTotal,
+          _WiringPanel(
+            protocol: selected,
+            config: config,
+            peripherals: peripherals,
+            links: links,
           ),
           const SizedBox(height: 20),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: 24,
-                height: 24,
-                child: Checkbox(
-                  value: config.fillUnmappedWithReturnZero,
-                  onChanged: (v) => _updateConfig(
-                    ref,
-                    selected,
-                    config.copyWith(fillUnmappedWithReturnZero: v ?? true),
-                  ),
+          const _DiscoverySection(),
+          for (final p in peripherals)
+            if (links.link(p.name) case final link?) ...[
+              const SizedBox(height: 20),
+              const Text(
+                'TERMINAL',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 2,
                 ),
               ),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Fill unmapped functions with return0',
-                      style: TextStyle(
-                          color: AppTheme.textPrimary, fontSize: 12),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      'Functions in this class with no read/write role get a '
-                      'return0 hook instead of being left to run the '
-                      "firmware's real implementation. Recommended.",
-                      style: TextStyle(
-                          color: AppTheme.textMuted,
-                          fontSize: 11,
-                          fontStyle: FontStyle.italic,
-                          height: 1.4),
-                    ),
-                  ],
-                ),
-              ),
+              const SizedBox(height: 8),
+              PeripheralTerminal(link: link),
             ],
-          ),
         ],
       ),
     );
   }
 }
 
-/// Status readout for the currently-selected protocol: whether the UDP
-/// server is up, and the breakdown of hooks that will be installed at the
-/// next emulation start (read / write / return0 fill-in). Reads from
-/// the synthesis-side preview so the user can verify Virtualize is
-/// actually doing something before running synthesis.
-class _StagedHooksPanel extends StatelessWidget {
-  final bool virtualized;
-  final int port;
-  final int readCount;
-  final int writeCount;
-  final int fillCount;
-  final int unmappedCount;
-  final bool fillEnabled;
-  final int stagedTotal;
+/// Runs peripheral discovery and offers what it found.
+///
+/// Discovery reads the firmware's own driver — the register map is written
+/// out in it — and matches what it touches against the peripheral types the
+/// running Renode actually ships. Nothing is applied until the user says so.
+class _DiscoverySection extends ConsumerWidget {
+  const _DiscoverySection();
 
-  const _StagedHooksPanel({
-    required this.virtualized,
-    required this.port,
-    required this.readCount,
-    required this.writeCount,
-    required this.fillCount,
-    required this.unmappedCount,
-    required this.fillEnabled,
-    required this.stagedTotal,
-  });
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(peripheralDiscoveryProvider);
+    final controller = ref.read(peripheralDiscoveryProvider.notifier);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text(
+              'DISCOVERY',
+              style: TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 2,
+              ),
+            ),
+            const Spacer(),
+            if (state is DiscoveryRunning)
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              OutlinedButton(
+                onPressed: controller.run,
+                child: const Text('Find peripherals',
+                    style: TextStyle(fontSize: 11)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        switch (state) {
+          DiscoveryIdle() => const Text(
+              "Reads the firmware's driver and matches the registers it "
+              'touches against the peripheral types this Renode ships.',
+              style: TextStyle(
+                  color: AppTheme.textMuted, fontSize: 11, height: 1.4),
+            ),
+          DiscoveryRunning() => const Text(
+              'Reading decompilation and querying the engine…',
+              style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+            ),
+          DiscoveryFailed(:final message) => Text(
+              message,
+              style: TextStyle(
+                  color: Colors.orange.shade300, fontSize: 11, height: 1.4),
+            ),
+          DiscoveryDone(:final report) =>
+            _DiscoveryResults(report: report, controller: controller),
+        },
+      ],
+    );
+  }
+}
+
+class _DiscoveryResults extends StatelessWidget {
+  const _DiscoveryResults({required this.report, required this.controller});
+
+  final DiscoveryReport report;
+  final PeripheralDiscoveryController controller;
 
   @override
   Widget build(BuildContext context) {
-    final dotColor =
-        virtualized ? const Color(0xFF66BB6A) : AppTheme.textDisabled;
-    final serverLine = virtualized
-        ? 'Server: listening on UDP :$port'
-        : 'Server: not running';
+    if (report.note != null) {
+      return Text(
+        report.note!,
+        style: TextStyle(
+            color: Colors.orange.shade300, fontSize: 11, height: 1.4),
+      );
+    }
+    if (report.isEmpty) {
+      return const Text(
+        'No memory-mapped peripheral regions found in this firmware.',
+        style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+      );
+    }
 
-    final breakdownParts = <String>[
-      if (readCount > 0) '$readCount read',
-      if (writeCount > 0) '$writeCount write',
-      if (fillCount > 0) '$fillCount fill-in',
-    ];
-    final breakdown = breakdownParts.isEmpty ? '—' : breakdownParts.join(' · ');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${report.regions.length} region'
+          '${report.regions.length == 1 ? '' : 's'} · '
+          '${report.registerableTypes} usable types of ${report.catalogSize} '
+          'with a register map',
+          style: const TextStyle(color: AppTheme.textMuted, fontSize: 11),
+        ),
+        const SizedBox(height: 10),
+        for (final p in report.proposals) ...[
+          _ProposalRow(proposal: p, controller: controller),
+          const SizedBox(height: 10),
+        ],
+        if (report.settled.isNotEmpty)
+          FilledButton(
+            onPressed: () => controller
+                .accept(report.settled.map((p) => p.peripheral).toList()),
+            child: Text(
+              'Add ${report.settled.length} peripheral'
+              '${report.settled.length == 1 ? '' : 's'} to the platform',
+              style: const TextStyle(fontSize: 11),
+            ),
+          ),
+      ],
+    );
+  }
+}
 
-    final stagedLine = virtualized
-        ? 'Staging $stagedTotal hook${stagedTotal == 1 ? '' : 's'}: $breakdown'
-        : 'Would stage $stagedTotal hook${stagedTotal == 1 ? '' : 's'} on '
-            'virtualize: $breakdown';
+class _ProposalRow extends StatelessWidget {
+  const _ProposalRow({required this.proposal, required this.controller});
 
-    // Surface the case where there are unmapped symbols but the fill-in
-    // toggle is off — those will go un-hooked even with Virtualize on.
-    final showFillWarning = !fillEnabled && unmappedCount > 0;
+  final PeripheralProposal proposal;
+  final PeripheralDiscoveryController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final addr = proposal.peripheral.attachment?.addresses.firstOrNull;
+    final Color dot;
+    if (proposal.ambiguous) {
+      dot = Colors.orange.shade300;
+    } else if (proposal.isShim) {
+      dot = AppTheme.textDisabled;
+    } else {
+      dot = const Color(0xFF66BB6A);
+    }
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -658,41 +691,51 @@ class _StagedHooksPanel extends StatelessWidget {
               Container(
                 width: 8,
                 height: 8,
-                decoration: BoxDecoration(
-                  color: dotColor,
-                  shape: BoxShape.circle,
-                ),
+                decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
               ),
               const SizedBox(width: 8),
-              Text(
-                serverLine,
-                style: const TextStyle(
-                    color: AppTheme.textPrimary, fontSize: 12),
+              Expanded(
+                child: Text(
+                  '${proposal.peripheral.name}: ${proposal.peripheral.type}'
+                  "${addr == null ? '' : ' @ 0x${addr.toRadixString(16)}'}",
+                  style: const TextStyle(
+                      color: AppTheme.textPrimary,
+                      fontSize: 12,
+                      fontFamily: 'monospace'),
+                ),
               ),
+              if (!proposal.ambiguous && !proposal.isShim)
+                TextButton(
+                  onPressed: () => controller.accept([proposal.peripheral]),
+                  child: const Text('Add', style: TextStyle(fontSize: 11)),
+                ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           Padding(
             padding: const EdgeInsets.only(left: 16),
             child: Text(
-              stagedLine,
+              proposal.rationale,
               style: const TextStyle(
                   color: AppTheme.textMuted, fontSize: 11, height: 1.4),
             ),
           ),
-          if (showFillWarning) ...[
-            const SizedBox(height: 4),
+          if (proposal.ambiguous) ...[
+            const SizedBox(height: 6),
             Padding(
               padding: const EdgeInsets.only(left: 16),
-              child: Text(
-                '$unmappedCount unmapped symbol${unmappedCount == 1 ? '' : 's'} '
-                "will run the firmware's real implementation (fill-in off).",
-                style: TextStyle(
-                  color: Colors.orange.shade300,
-                  fontSize: 11,
-                  fontStyle: FontStyle.italic,
-                  height: 1.4,
-                ),
+              child: Wrap(
+                spacing: 6,
+                children: [
+                  for (final m in proposal.tied)
+                    OutlinedButton(
+                      onPressed: () => controller.accept([
+                        proposal.peripheral.copyWith(type: m.entry.replName),
+                      ]),
+                      child: Text(m.entry.replName,
+                          style: const TextStyle(fontSize: 10)),
+                    ),
+                ],
               ),
             ),
           ],
@@ -700,6 +743,120 @@ class _StagedHooksPanel extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Answers "is this actually connected?" by asking the links, not by reading
+/// the user's own checkbox back to them.
+///
+/// Its predecessor displayed two lines, both derived from the user's
+/// selections. The status dot and "Server: listening on UDP :port" came from
+/// the Virtualize flag alone — `isRunning()` was never called, so a bind that
+/// had failed with `PortInUseException` still showed green. And the hook count
+/// was tallied from the assignments without calling `buildCommsHooks`, so it
+/// ignored that function's own gate: with no `spi_read`/`spi_write` in the
+/// catalog every SPI hook was dropped while the panel reported staging them.
+class _WiringPanel extends StatelessWidget {
+  final CommsClass protocol;
+  final CommsProtocolConfig config;
+  final List<PeripheralInstance> peripherals;
+  final CommsLinkService links;
+
+  const _WiringPanel({
+    required this.protocol,
+    required this.config,
+    required this.peripherals,
+    required this.links,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+
+    if (peripherals.isEmpty) {
+      rows.add(_line(
+        AppTheme.textDisabled,
+        'No ${_classLabel(protocol)} peripheral in this platform',
+        'Nothing to attach to. Add one in the platform, or run peripheral '
+            'discovery.',
+      ));
+    }
+
+    for (final p in peripherals) {
+      final endpoint = p.endpoint;
+      if (endpoint is! SocketBridgeEndpoint) {
+        rows.add(_line(
+          Colors.orange.shade300,
+          '${p.name}: declared, no endpoint',
+          'The peripheral exists but nothing opens a socket terminal for it, '
+              'so there is no far end to connect to.',
+        ));
+        continue;
+      }
+      final connected = links.isAttached(p.name);
+      rows.add(_line(
+        connected ? const Color(0xFF66BB6A) : AppTheme.textDisabled,
+        '${p.name}: ${connected ? 'connected' : 'not connected'} '
+            '(tcp :${endpoint.port})',
+        connected
+            ? 'A ${config.handler.label.toLowerCase()} device is on the far '
+                'end.'
+            : config.attached
+                ? 'Attach is on; the link is made when a run starts.'
+                : 'Nothing attached. The firmware still drives the '
+                    'peripheral.',
+      ));
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.bgCanvas,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: AppTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            rows[i],
+          ],
+        ],
+      ),
+    );
+  }
+
+  static Widget _line(Color dot, String title, String detail) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                      color: AppTheme.textPrimary, fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.only(left: 16),
+            child: Text(
+              detail,
+              style: const TextStyle(
+                  color: AppTheme.textMuted, fontSize: 11, height: 1.4),
+            ),
+          ),
+        ],
+      );
 }
 
 class _ConfigField extends StatelessWidget {
@@ -767,12 +924,23 @@ void _updateAssignment(WidgetRef ref, String symbol, CommsAssignment next) {
   ref.read(emulatorDirtyProvider.notifier).state = true;
 }
 
+/// Writes a config change to the session provider **and** to the project.
+///
+/// It only went to the provider before, so ports and handler choices were
+/// lost on every restart. The platform is the project artifact now, and the
+/// endpoint configuration is part of it.
 void _updateConfig(
     WidgetRef ref, CommsClass cls, CommsProtocolConfig next) {
   final current = ref.read(commsProtocolConfigProvider);
   final updated = Map<CommsClass, CommsProtocolConfig>.from(current);
   updated[cls] = next;
   ref.read(commsProtocolConfigProvider.notifier).state = updated;
+
+  final emulator = ref.read(currentEmulatorProvider);
+  if (emulator == null) return;
+  ref.read(currentEmulatorProvider.notifier).state =
+      emulator.copyWith(commsConfigs: updated);
+  ref.read(emulatorDirtyProvider.notifier).state = true;
 }
 
 void _toggleCollapsed(WidgetRef ref, CommsClass cls, String symbol) {

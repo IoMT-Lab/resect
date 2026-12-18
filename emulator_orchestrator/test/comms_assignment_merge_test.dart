@@ -12,9 +12,9 @@ CallGraph _graphOf(Iterable<String> names) => CallGraph(
       },
     );
 
-const _i2cRead = CommsAssignment(protocol: CommsClass.i2c, role: CommsRole.read);
-const _i2cWrite = CommsAssignment(protocol: CommsClass.i2c, role: CommsRole.write);
-const _uartWrite = CommsAssignment(protocol: CommsClass.uart, role: CommsRole.write);
+const _i2cRead = CommsAssignment(protocol: CommsClass.i2c);
+const _i2cWrite = CommsAssignment(protocol: CommsClass.i2c);
+const _uartWrite = CommsAssignment(protocol: CommsClass.uart);
 const _dismissed = CommsAssignment(protocol: CommsClass.unclassified);
 
 void main() {
@@ -102,9 +102,9 @@ void main() {
       );
     });
 
-    test('role difference detected', () {
+    test('protocol difference detected', () {
       expect(
-        commsAssignmentsEqual({'a': _i2cRead}, {'a': _i2cWrite}),
+        commsAssignmentsEqual({'a': _i2cRead}, {'a': _uartWrite}),
         isFalse,
       );
     });

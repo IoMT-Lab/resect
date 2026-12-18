@@ -6,8 +6,8 @@
 //   cd emulator_orchestrator
 //   dart run tool/test_callgraph_diff.dart [<elf>]
 
-import 'package:resect_callgraph/resect_callgraph.dart' as cg;
 import 'package:emulator_orchestrator/services/external/ghidra_installer.dart';
+import 'package:resect_callgraph/resect_callgraph.dart' as cg;
 import 'package:resect_signatures/resect_signatures.dart';
 
 Future<void> main(List<String> args) async {

@@ -14,10 +14,18 @@ import 'package:emulator_orchestrator/data/models/synthesizer_result.dart';
 import 'package:emulator_orchestrator/data/repositories/emulator_repository.dart';
 import 'package:emulator_orchestrator/orchestrator/auto_tune_engine.dart';
 import 'package:emulator_orchestrator/orchestrator/auto_tune_report_writer.dart';
-import 'package:emulator_orchestrator/orchestrator/comms/comms_bus_service.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/comms_config.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/comms_link_service.dart';
 import 'package:emulator_orchestrator/orchestrator/comms/comms_session.dart';
 import 'package:emulator_orchestrator/orchestrator/emulation_orchestrator.dart';
 import 'package:emulator_orchestrator/orchestrator/engine/dart/dart_engine.dart';
+import 'package:emulator_orchestrator/orchestrator/engine/dart/ghidra_call_graph_source.dart';
+import 'package:emulator_orchestrator/services/analysis/call_graph_service.dart';
+import 'package:emulator_orchestrator/services/external/ghidra_installer.dart';
+import 'package:emulator_orchestrator/services/external/signatures_service.dart';
+import 'package:emulator_orchestrator/services/platform/peripheral_discovery.dart';
+import 'package:emulator_orchestrator/services/platform/platform_materializer.dart';
+import 'package:emulator_orchestrator/services/platform/repl_renderer.dart';
 import 'package:emulator_orchestrator/services/analysis/artifact_census.dart';
 import 'package:emulator_orchestrator/services/analysis/call_graph_guard.dart';
 import 'package:emulator_orchestrator/services/analysis/fidelity_calculator.dart';
@@ -249,6 +257,9 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
   final saveEmulatorPath = flags['save-emulator'];
   final emulatorName = flags['name'];
   final engineDir = flags['engine-dir'];
+  // Discovery is on by default: a platform missing the peripherals the
+  // firmware drives is not a useful starting point, and the pass is a read.
+  final noDiscover = flags.containsKey('no-discover');
   final commsClasses = _parseCommsFlag(flags['comms']);
 
   if (elfPath == null || elfPath.isEmpty) {
@@ -271,7 +282,7 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
   }
 
   final orchestrator = _createOrchestrator();
-  final commsBus = CommsBusService();
+  final commsLinks = CommsLinkService();
 
   try {
     await orchestrator.engineLifecycle.start(engineDir: engineDir);
@@ -317,12 +328,77 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     final elfHash = firmwareRecord.elfHash;
     stderr.writeln('ELF hash: $elfHash');
 
+    // Peripheral discovery. Reads the firmware's own driver out of the stored
+    // decompilation and matches the registers it touches against the types
+    // the running Renode ships. Without it the platform has no peripheral at
+    // those addresses, the first MMIO access is unhandled, and synthesis
+    // stubs the driver — which is a running emulator with a dead device.
+    if (!noDiscover) {
+      final baseText = await File(replPath).readAsString();
+      final report = await const PeripheralDiscovery().run(
+        elfHash: elfHash,
+        db: orchestrator.artifactDb,
+        monitor: orchestrator.emulationController.execMonitor,
+        takenNames: baseReplNames(baseText),
+      );
+      if (report.note != null) {
+        stderr.writeln('[discovery] ${report.note}');
+      } else {
+        for (final proposal in report.proposals) {
+          stderr.writeln('[discovery] ${proposal.peripheral.name}: '
+              '${proposal.peripheral.type}'
+              '${proposal.ambiguous ? '  (ambiguous — not applied)' : ''}'
+              '${proposal.isShim ? '  (shim — not applied)' : ''}');
+        }
+        final settled = report.settled;
+        if (settled.isNotEmpty) {
+          emulator = emulator.copyWith(
+            platform: acceptInto(
+              platform: emulator.platform,
+              peripherals: [
+                for (final p in settled)
+                  withEndpoint(p.peripheral, configs: emulator.commsConfigs),
+              ],
+              baseRepl: baseText,
+            ),
+          );
+          emulator =
+              storeRenderedPlatform(emulator: emulator, baseReplText: baseText);
+          stderr.writeln('[discovery] added ${settled.length} peripheral(s) '
+              'to the platform');
+        }
+      }
+    }
+
     stderr.writeln('Loading firmware...');
-    await orchestrator.emulationController.load(replPath, elfPath);
+    // Render the project's own platform over its base .repl. The base file is
+    // only read; one .repl is routinely shared by several projects.
+    final derivedPlatform = materializePlatform(
+        emulator: emulator, baseReplText: await File(replPath).readAsString());
+    for (final d in derivedPlatform.drift) {
+      stderr.writeln('[platform] ${d.detail}');
+    }
+    await orchestrator.emulationController
+        .load(replPath, elfPath, replContent: derivedPlatform.replText);
 
     orchestrator.synthesizerWorkflow.events.listen((event) {
       stderr.writeln('[synthesizer] ${event.runtimeType} '
           '(iteration ${event.iteration})');
+    });
+
+    // Every pause the engine reports, with why. The synthesizer only counts
+    // the ones it acts on, so a pause that does not become a stop was
+    // invisible on this surface and showed up unexplained in the UI's trace
+    // sidebar as a bare "PAUSED".
+    final pauseSubscription =
+        orchestrator.emulationController.onPaused.listen((event) {
+      final reason = event.user
+          ? 'user-requested'
+          : event.unhandledAccess == true
+              ? 'unhandled access'
+              : 'engine-initiated (no unhandled access)';
+      stderr.writeln('[pause] $reason'
+          '${event.symbol != null ? ' at ${event.symbol}' : ''}');
     });
 
     // Track executed symbols via filtered trace for fidelity computation.
@@ -338,12 +414,19 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     final comms = await _startComms(
       emulator: emulator,
       commsClasses: commsClasses,
-      commsBus: commsBus,
+      links: commsLinks,
     );
-    final commsHooks = comms.hooks;
+    // Symbols that drive a bus Resect has a host-side device on. They are
+    // not hooked — their peripheral is modeled — but they must stay out of
+    // the object grouper, which would stub them and cut the driver off from
+    // the peripheral.
+    final commsSymbols = <String>{
+      for (final e in emulator.commsAssignments.entries)
+        if (comms.configs[e.value.protocol]?.attached ?? false) e.key,
+    };
 
     final symbolGroups = SymbolGroupClassifier(catalog: HookCatalog.system())
-        .classify(callGraph.symbols.keys, exclude: commsHooks.keys.toSet());
+        .classify(callGraph.symbols.keys, exclude: commsSymbols);
     if (symbolGroups.isNotEmpty) {
       stderr.writeln('Object groups: ${symbolGroups.length} '
           '(${symbolGroups.map((g) => g.scope).take(5).join(', ')}'
@@ -375,7 +458,8 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     if (flags.containsKey('fetch-corpus')) {
       final ok = await corpusCli.fetch(chipId,
           assumeYes: flags.containsKey('yes'),
-          skipPdf: flags.containsKey('skip-pdf'));
+          skipPdf: flags.containsKey('skip-pdf'),
+          svdOnly: flags.containsKey('svd-only'));
       if (!ok && !flags.containsKey('yes')) {
         stderr.writeln('Corpus not fetched — continuing without SDK context.');
       }
@@ -408,17 +492,19 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     final result = await orchestrator.runSynthesizer(
       elfPath: elfPath,
       baseImagePath: replPath,
+      replContent: derivedPlatform.replText,
+      initCommands: derivedPlatform.endpointCommands,
       elfHash: elfHash,
       startFrom: startFrom,
       endAt: endAt,
       maxIterations: maxIterations,
-      commsHooks: commsHooks,
       symbolGroups: symbolGroups,
       llmGenerator: hookGenerator,
       platform: platform,
     );
 
     await traceSubscription.cancel();
+    await pauseSubscription.cancel();
 
     stderr.writeln('');
     if (result.success) {
@@ -527,7 +613,7 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
       stderr.writeln('Emulator saved to $saveEmulatorPath');
     }
   } finally {
-    await commsBus.dispose();
+    await commsLinks.dispose();
     try {
       await orchestrator.resetEmulation();
     } catch (_) {}
@@ -637,7 +723,7 @@ Future<void> _runAutotune(Map<String, String> flags) async {
   );
 
   final orchestrator = _createOrchestrator();
-  final commsBus = CommsBusService();
+  final commsLinks = CommsLinkService();
 
   try {
     await orchestrator.engineLifecycle.start(engineDir: engineDir);
@@ -706,7 +792,8 @@ Future<void> _runAutotune(Map<String, String> flags) async {
     if (flags.containsKey('fetch-corpus')) {
       final ok = await corpusCli.fetch(chip,
           assumeYes: flags.containsKey('yes'),
-          skipPdf: flags.containsKey('skip-pdf'));
+          skipPdf: flags.containsKey('skip-pdf'),
+          svdOnly: flags.containsKey('svd-only'));
       if (!ok && !flags.containsKey('yes')) {
         stderr.writeln('Corpus not fetched — continuing without SDK context.');
       }
@@ -717,7 +804,7 @@ Future<void> _runAutotune(Map<String, String> flags) async {
       stderr.writeln('Chip corpus: ${chip.corpusKey} '
           '(${corpusIndex.status().chunkCount} chunks)');
     } else if (chip.corpusKey != null) {
-      stderr.writeln("Chip corpus: none for ${chip.corpusKey} — run "
+      stderr.writeln('Chip corpus: none for ${chip.corpusKey} — run '
           "'resect-cli corpus fetch --emu $emuPath'");
     }
 
@@ -751,16 +838,23 @@ Future<void> _runAutotune(Map<String, String> flags) async {
     final comms = await _startComms(
       emulator: emulator,
       commsClasses: commsClasses,
-      commsBus: commsBus,
+      links: commsLinks,
     );
-    final commsHooks = comms.hooks;
+    // Symbols that drive a bus Resect has a host-side device on. They are
+    // not hooked — their peripheral is modeled — but they must stay out of
+    // the object grouper, which would stub them and cut the driver off from
+    // the peripheral.
+    final commsSymbols = <String>{
+      for (final e in emulator.commsAssignments.entries)
+        if (comms.configs[e.value.protocol]?.attached ?? false) e.key,
+    };
     final commsStatus = comms.status;
 
     // Object groups (peripheral member-function families), computed once
     // from the call graph. Comms symbols are excluded so grouping never
     // touches the bus mechanism.
     final symbolGroups = SymbolGroupClassifier(catalog: HookCatalog.system())
-        .classify(callGraph.symbols.keys, exclude: commsHooks.keys.toSet());
+        .classify(callGraph.symbols.keys, exclude: commsSymbols);
     if (symbolGroups.isNotEmpty) {
       stderr.writeln('Object groups: ${symbolGroups.length} '
           '(${symbolGroups.map((g) => g.scope).take(5).join(', ')}'
@@ -794,10 +888,19 @@ Future<void> _runAutotune(Map<String, String> flags) async {
         // (observed live: `Bad state: No element` killed a session at
         // round 7); failing the round as `synthesisError` keeps the
         // session's reports instead of crashing the process.
-        await orchestrator.emulationController.load(replPath, elfPath);
+        final derivedPlatform = materializePlatform(
+            emulator: emulator,
+            baseReplText: await File(replPath).readAsString());
+        for (final d in derivedPlatform.drift) {
+          stderr.writeln('[platform] ${d.detail}');
+        }
+        await orchestrator.emulationController
+            .load(replPath, elfPath, replContent: derivedPlatform.replText);
         final result = await orchestrator.runSynthesizer(
           elfPath: elfPath,
           baseImagePath: replPath,
+          replContent: derivedPlatform.replText,
+          initCommands: derivedPlatform.endpointCommands,
           elfHash: elfHash,
           startFrom: startFrom,
           endAt: endAt,
@@ -807,7 +910,6 @@ Future<void> _runAutotune(Map<String, String> flags) async {
           hookOverrideScopes: overlays.hookOverrideScopes,
           hookBindings: overlays.hookBindings,
           resolvedHooks: warmStart ? carriedHooks : const {},
-          commsHooks: commsHooks,
           symbolGroups: symbolGroups,
           groupOverrides: overlays.groupOverrides,
           llmGenerator: hookGenerator,
@@ -908,7 +1010,7 @@ Future<void> _runAutotune(Map<String, String> flags) async {
     ragIndex.close();
   } finally {
     client.close();
-    await commsBus.dispose();
+    await commsLinks.dispose();
     try {
       await orchestrator.resetEmulation();
     } catch (_) {}
@@ -930,20 +1032,27 @@ Set<CommsClass> _parseCommsFlag(String? raw) {
         };
 }
 
-/// The comms stanza `synthesize` and `autotune` share — a thin wrapper
-/// over the orchestrator's [startCommsSession] with the CLI defaults
-/// (fixed ports, virtualized, zero-fill). The caller owns
-/// `commsBus.dispose()`.
+/// The comms stanza `synthesize` and `autotune` share — a thin wrapper over
+/// the orchestrator's [startCommsSession].
+///
+/// The project's own saved configs win per protocol; anything it does not
+/// mention falls back to the single set of defaults in `comms_config.dart`.
+/// Both surfaces resolve this the same way, which they did not before: the
+/// CLI forced `virtualized: true` on every protocol while the UI provider
+/// defaulted it false, so which behaviour a run got depended on which
+/// surface started it. The caller owns `links.dispose()`.
 Future<CommsSessionResult> _startComms({
   required Emulator emulator,
   required Set<CommsClass> commsClasses,
-  required CommsBusService commsBus,
+  required CommsLinkService links,
 }) =>
     startCommsSession(
       emulator: emulator,
-      configs: defaultCommsConfigs(commsClasses),
-      bus: commsBus,
-      catalog: HookCatalog.system(),
+      configs: resolveCommsConfigs(
+        classes: commsClasses,
+        overrides: emulator.commsConfigs,
+      ),
+      links: links,
       log: stderr.writeln,
     );
 
@@ -1090,13 +1199,25 @@ EmulationOrchestrator _createOrchestrator() {
   // Stale-port reclaim for the Renode server-mode port is handled inside
   // DartEngine.startProcess(), so no pre-launch cleanup is needed here.
   final engine = DartEngine();
+  // The UI picks a Ghidra-backed call graph when MODULE_GHIDRA=1; the CLI used
+  // to always take the objdump path, so decompilation was unreachable headless.
+  final artifactDb = ArtifactDatabase();
+  final ghidraOn = (EnvConfig.load().get('MODULE_GHIDRA') ?? '') == '1';
   return EmulationOrchestrator(
     engineLifecycle: engine.lifecycle,
     emulationController: engine.controller,
-    callGraphSource: engine.callGraphSource,
+    callGraphSource: ghidraOn
+        ? GhidraCallGraphSource(
+            signaturesService: SignaturesService(
+              db: artifactDb,
+              ghidraInstaller: GhidraInstaller(),
+            ),
+            callGraphService: CallGraphService(db: artifactDb),
+          )
+        : engine.callGraphSource,
     traceSource: engine.traceSource,
     emulatorRepository: EmulatorRepository(),
-    artifactDb: ArtifactDatabase(),
+    artifactDb: artifactDb,
   );
 }
 
@@ -1118,6 +1239,7 @@ Future<void> _runCorpus(Map<String, String> flags) async {
         chip,
         assumeYes: flags.containsKey('yes'),
         skipPdf: flags.containsKey('skip-pdf'),
+        svdOnly: flags.containsKey('svd-only'),
       );
       if (!ok) exitCode = 1;
     case 'status':
@@ -1289,7 +1411,10 @@ Optional:
   --start-from <symbol>       Symbol to start execution from
   --end-at <symbols>          Comma-separated stop symbols (for subgraph fidelity)
   --max-iterations <n>        Iteration cap (default: 500)
-  --comms <csv|none>          Protocols to virtualize as a unit (default: i2c,uart,spi)
+  --comms <csv|none>          Protocols to classify (default: i2c,uart,spi)
+  --no-discover               Skip peripheral discovery. Synthesis then runs
+                              against the base .repl alone, so any device the
+                              firmware drives is unhandled and gets stubbed.
   -o, --output <path>         Write JSON result to file instead of stdout
   --save-emulator <path.emu>  Save emulator with resolved hooks, comms
                               assignments, and the call graph

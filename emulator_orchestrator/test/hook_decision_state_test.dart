@@ -70,14 +70,8 @@ void main() {
     test('comms decisions only emit when protocol is virtualized', () {
       final emulator = baseEmulator(
         commsAssignments: {
-          'i2c_read_fn': const CommsAssignment(
-            protocol: CommsClass.i2c,
-            role: CommsRole.read,
-          ),
-          'spi_write_fn': const CommsAssignment(
-            protocol: CommsClass.spi,
-            role: CommsRole.write,
-          ),
+          'i2c_read_fn': const CommsAssignment(protocol: CommsClass.i2c),
+          'spi_write_fn': const CommsAssignment(protocol: CommsClass.spi),
           'unclassified_fn':
               const CommsAssignment(protocol: CommsClass.unclassified),
         },
@@ -86,8 +80,8 @@ void main() {
         emulator: emulator,
         elfHash: 'abc',
         commsConfigs: const {
-          CommsClass.i2c: (virtualized: true, port: 6101),
-          CommsClass.spi: (virtualized: false, port: 6102),
+          CommsClass.i2c: (attached: true, port: 6101),
+          CommsClass.spi: (attached: false, port: 6102),
         },
       );
       expect(state.decisions, hasLength(1));
@@ -95,7 +89,6 @@ void main() {
       expect(d.symbol, 'i2c_read_fn');
       expect(d.kind, HookDecisionKind.comms);
       expect(d.protocol, 'i2c');
-      expect(d.role, 'read');
       expect(d.port, 6101);
       expect(d.scope, 'i2c');
     });
@@ -183,10 +176,7 @@ void main() {
         hookOverrides: {'forced': 10},
         hookOverrideScopes: {'forced': ''},
         commsAssignments: {
-          'i2cfn': const CommsAssignment(
-            protocol: CommsClass.i2c,
-            role: CommsRole.write,
-          ),
+          'i2cfn': const CommsAssignment(protocol: CommsClass.i2c),
         },
         hooks: {'warm': 'setReturnValue(cpu, 0)'},
         hookBindings: {
@@ -203,7 +193,7 @@ void main() {
         emulator: emulator,
         elfHash: 'abc',
         commsConfigs: const {
-          CommsClass.i2c: (virtualized: true, port: 6101),
+          CommsClass.i2c: (attached: true, port: 6101),
         },
       );
 

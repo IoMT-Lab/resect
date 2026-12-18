@@ -580,7 +580,6 @@ void main() {
         symbol: 'HAL_I2C_Mem_Read',
         kind: HookDecisionKind.comms,
         protocol: 'i2c',
-        role: 'read',
         port: 1234,
         scope: 'i2c',
       ),
@@ -631,15 +630,15 @@ void main() {
               'forced override)'));
       expect(
           ctx,
-          contains('- `HAL_I2C_Mem_Read` (comms:i2c read — virtualized '
-              'as a bus)'));
+          contains('- `HAL_I2C_Mem_Read` (comms:i2c — drives a modeled '
+              'peripheral)'));
       // The caveat the model needs to reason about silent spins.
       expect(ctx, contains('a silent busy-wait never does'));
       // Totals stay for orientation.
       expect(
           ctx,
           contains('- Totals: 1 forced overrides, 3 fidelity-scored '
-              'bindings, 0 carryover hooks, 1 comms-virtualized '
+              'bindings, 0 carryover hooks, 1 comms '
               'symbols'));
     });
 
@@ -673,8 +672,8 @@ void main() {
               "forcing a return value won't help"));
       expect(
           ctx,
-          contains('- HAL_I2C_Mem_Read — comms:i2c — virtualized, do '
-              'not force individually'));
+          contains('- HAL_I2C_Mem_Read — comms:i2c — drives a modeled '
+              'peripheral, do not hook individually'));
       // Unclassified callee renders bare — no dangling separator.
       expect(ctx, contains('  - Mystery_Fn\n'));
     });

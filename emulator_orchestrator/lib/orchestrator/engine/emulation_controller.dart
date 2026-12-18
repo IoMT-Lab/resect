@@ -18,7 +18,14 @@ abstract class EmulationController {
   Stream<bool> get connectionStatus;
 
   /// Load firmware. Throws on failure.
-  Future<void> load(String baseImage, String elfPath);
+  /// Load the platform description and firmware.
+  ///
+  /// [baseImage] is the path to the project's base `.repl`. When
+  /// [replContent] is given it is uploaded instead of that file's bytes —
+  /// this is how a project's derived platform (base + its own peripherals)
+  /// reaches the engine. The file at [baseImage] is only ever read, never
+  /// written: one `.repl` is routinely shared by several projects.
+  Future<void> load(String baseImage, String elfPath, {String? replContent});
 
   /// Apply a memory map snapshot.
   Future<void> loadMemoryMap(String memoryMapPath);
@@ -48,6 +55,16 @@ abstract class EmulationController {
 
   /// Replace listed symbols with previously-defined hooks.
   Future<void> mapHooks(Map<String, String> symbolToHookName);
+
+  /// Run raw Monitor commands and return what each printed.
+  ///
+  /// Resect already relied on this path for everything else it tells Renode
+  /// to do; it just was not on the interface, so anything needing an *answer*
+  /// from the engine had to reach past the abstraction to `RenodeClient`.
+  /// Peripheral discovery needs one: it asks the running build which
+  /// peripheral types exist and what register maps they declare, rather than
+  /// carrying a hand-typed table that would drift on every engine upgrade.
+  Future<List<String>> execMonitor(List<String> commands);
 
   Stream<void> get onStarted;
   Stream<PausedEvent> get onPaused;

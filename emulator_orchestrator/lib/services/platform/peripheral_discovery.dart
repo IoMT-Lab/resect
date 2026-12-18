@@ -1,0 +1,167 @@
+/// Peripheral discovery, end to end: firmware in, proposed platform out.
+///
+/// Everything it needs is already on disk or in the running engine.
+/// Decompilation comes from the artifact DB, where the Ghidra pass already
+/// stored it, so discovery never re-runs Ghidra. The peripheral catalog comes
+/// from the running Renode by reflection, so it describes the build actually
+/// in use rather than a table someone typed.
+///
+/// The one thing it will not do is guess. Where the evidence leaves two
+/// shipped types equally good, it says so and leaves the choice to a person.
+library;
+
+import 'dart:convert';
+
+import '../../data/database/artifact_database.dart';
+import '../../data/models/comms_assignment.dart';
+import '../../data/models/platform_spec.dart';
+import '../../orchestrator/comms/comms_config.dart';
+import '../../orchestrator/comms/comms_session.dart';
+import 'mmio_extractor.dart';
+import 'peripheral_catalog.dart';
+import 'peripheral_matcher.dart';
+import 'repl_renderer.dart';
+
+/// What one discovery pass found.
+class DiscoveryReport {
+  const DiscoveryReport({
+    required this.proposals,
+    required this.regions,
+    required this.catalogSize,
+    required this.registerableTypes,
+    this.note,
+  });
+
+  final List<PeripheralProposal> proposals;
+  final List<MmioRegion> regions;
+  final int catalogSize;
+  final int registerableTypes;
+
+  /// Set when the pass could not run at all — no decompilation stored yet,
+  /// typically. The UI shows this instead of an empty result, which would
+  /// read as "this firmware has no peripherals".
+  final String? note;
+
+  bool get isEmpty => proposals.isEmpty;
+
+  /// Proposals the evidence settled on. The rest are shown but not applied:
+  /// an ambiguous proposal is a question for the user, and a `RegisterShim`
+  /// is an admission that nothing fit.
+  List<PeripheralProposal> get settled =>
+      proposals.where((p) => !p.ambiguous && !p.isShim).toList();
+}
+
+class PeripheralDiscovery {
+  const PeripheralDiscovery();
+
+  /// Runs a pass against the firmware identified by [elfHash].
+  ///
+  /// [monitor] runs Monitor commands against the live engine —
+  /// `EmulationController.execMonitor`. [takenNames] are names already in
+  /// use, so a proposal never collides with a declaration in the base
+  /// `.repl`; Renode rejects the whole platform on a duplicate.
+  Future<DiscoveryReport> run({
+    required String elfHash,
+    required ArtifactDatabase db,
+    required Future<List<String>> Function(List<String>) monitor,
+    Set<String> takenNames = const {},
+  }) async {
+    final rows = await db.decompilationsFor(elfHash);
+    if (rows.isEmpty) {
+      return const DiscoveryReport(
+        proposals: [],
+        regions: [],
+        catalogSize: 0,
+        registerableTypes: 0,
+        note: 'No decompilation stored for this firmware yet. Run the Ghidra '
+            'signature extraction first — discovery reads the driver, not the '
+            'running emulator.',
+      );
+    }
+    final sources = {
+      for (final r in rows) r.functionName: r.sourceText,
+    };
+
+    // The ELF's own section table says which addresses are ordinary memory.
+    // Without it, flash constants and .bss globals look exactly like
+    // peripheral registers — Ghidra renders every absolute global the same
+    // way — and the whole firmware collapses into one meaningless region.
+    final mapped = <MappedRange>[];
+    final payload = await db.memoryMapPayloadFor(elfHash);
+    if (payload != null) {
+      for (final e in jsonDecode(payload) as List<dynamic>) {
+        final m = e as Map<String, dynamic>;
+        final perms = (m['permissions'] as String?) ?? '---';
+        // Sections with no permissions are not loaded at runtime — symtab,
+        // the ELF headers — and they all report address 0.
+        if (perms.replaceAll('-', '').isEmpty) continue;
+        mapped.add(MappedRange(
+            (m['start'] as num).toInt(), (m['end'] as num).toInt()));
+      }
+    }
+
+    final regions = extractRegions(sources, mapped: mapped);
+
+    final response = await monitor([catalogQueryCommand()]);
+    final catalog = parseCatalogResponse(response.join('\n'));
+
+    final taken = Set<String>.from(takenNames);
+    final proposals = <PeripheralProposal>[];
+    for (final region in regions) {
+      final proposal = proposeFor(region, catalog, taken: taken);
+      taken.add(proposal.peripheral.name);
+      proposals.add(proposal);
+    }
+
+    return DiscoveryReport(
+      proposals: proposals,
+      regions: regions,
+      catalogSize: catalog.length,
+      registerableTypes:
+          catalog.where((e) => e.knownSize && e.defaultConstructible).length,
+    );
+  }
+}
+
+/// Gives a discovered peripheral the endpoint that makes it reachable from
+/// the host, when its protocol has one.
+///
+/// A `.repl` only declares a peripheral. Without an endpoint there is nothing
+/// to connect to, which is exactly the state the DispensingCabinet project
+/// was in: a `Generic_UART` with no bus address, a socket terminal wired to
+/// the host, and nothing joining the two.
+PeripheralInstance withEndpoint(
+  PeripheralInstance peripheral, {
+  required Map<CommsClass, CommsProtocolConfig> configs,
+}) {
+  if (peripheral.endpoint != null) return peripheral;
+  if (protocolOfType(peripheral.type) != CommsClass.uart) return peripheral;
+  const protocol = CommsClass.uart;
+  final port = configs[protocol]?.port ?? defaultPort(protocol);
+  return peripheral.copyWith(
+    endpoint: SocketBridgeEndpoint(
+      port: port,
+      bridgeName: '${peripheral.name}_term',
+    ),
+  );
+}
+
+/// Adds [peripherals] to [platform], refusing any name the base `.repl` or an
+/// existing peripheral already uses.
+PlatformSpec acceptInto({
+  required PlatformSpec platform,
+  required Iterable<PeripheralInstance> peripherals,
+  required String baseRepl,
+}) {
+  final taken = baseReplNames(baseRepl)
+    ..addAll(platform.peripherals.map((p) => p.name));
+  final added = <PeripheralInstance>[];
+  for (final p in peripherals) {
+    if (taken.contains(p.name)) continue;
+    taken.add(p.name);
+    added.add(p);
+  }
+  return platform.copyWith(
+    peripherals: [...platform.peripherals, ...added],
+  );
+}

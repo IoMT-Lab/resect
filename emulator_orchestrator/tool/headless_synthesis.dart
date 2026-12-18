@@ -14,11 +14,11 @@ import 'dart:io';
 
 import 'package:emulator_orchestrator/data/database/artifact_database.dart';
 import 'package:emulator_orchestrator/data/repositories/emulator_repository.dart';
-import 'package:emulator_orchestrator/services/hooks/artifact_library_service.dart';
 import 'package:emulator_orchestrator/orchestrator/engine/dart/dart_engine.dart';
 import 'package:emulator_orchestrator/orchestrator/events/synthesizer_events.dart';
 import 'package:emulator_orchestrator/orchestrator/hook_spec.dart';
 import 'package:emulator_orchestrator/orchestrator/workflows/synthesizer_workflow.dart';
+import 'package:emulator_orchestrator/services/hooks/artifact_library_service.dart';
 
 const _projectPath =
     '/home/evan/.config/call_graph_viewer/projects/Aya PPG.emu';

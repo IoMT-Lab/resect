@@ -3,7 +3,7 @@ import 'hook_catalog.dart';
 /// Marker used by the Hook DB dialog to detect "starter template
 /// already at the top of the buffer." Must stay byte-identical to
 /// the first line emitted by [starterTemplate].
-const String starterTemplatePrefix =
+const starterTemplatePrefix =
     '# This is a "hook" — Python that replaces one of your firmware';
 
 /// Returns a working starter hook body for the New Hook flow,
@@ -25,7 +25,8 @@ String starterTemplate() {
   return '$_header\n$body';
 }
 
-const _header = '''# This is a "hook" — Python that replaces one of your firmware's
+const _header = '''
+# This is a "hook" — Python that replaces one of your firmware's
 # functions. When the firmware calls that function, this code
 # runs instead, and Renode pretends the function returned
 # whatever this code says.

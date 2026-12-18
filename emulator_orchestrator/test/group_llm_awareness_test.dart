@@ -22,18 +22,18 @@ void main() {
 
   group('group recommendation JSON round-trip', () {
     test('set_group_override', () {
-      final r = SetGroupOverride(rationale: 'force the clock', scope: 'LL_RCC_LSI');
+      const r = SetGroupOverride(rationale: 'force the clock', scope: 'LL_RCC_LSI');
       final back = Recommendation.fromJson(r.toJson());
       expect(back, isA<SetGroupOverride>());
-      expect((back as SetGroupOverride).scope, 'LL_RCC_LSI');
+      expect((back! as SetGroupOverride).scope, 'LL_RCC_LSI');
       expect(r.kind, 'set_group_override');
     });
 
     test('clear_group_override', () {
-      final r = ClearGroupOverride(rationale: 'wrong for this object', scope: 'LL_RCC_LSI');
+      const r = ClearGroupOverride(rationale: 'wrong for this object', scope: 'LL_RCC_LSI');
       final back = Recommendation.fromJson(r.toJson());
       expect(back, isA<ClearGroupOverride>());
-      expect((back as ClearGroupOverride).scope, 'LL_RCC_LSI');
+      expect((back! as ClearGroupOverride).scope, 'LL_RCC_LSI');
     });
   });
 
@@ -42,9 +42,9 @@ void main() {
       final groupOverrides = <String, GroupOverrideState>{};
       applyRecommendationsToOverlays(
         recommendations: [
-          SetGroupOverride(rationale: '', scope: 'LL_RCC_LSI'),
-          SetGroupOverride(rationale: '', scope: 'LL_RCC_HSE'),
-          ClearGroupOverride(rationale: '', scope: 'LL_RCC_LSI'), // overrides LSI
+          const SetGroupOverride(rationale: '', scope: 'LL_RCC_LSI'),
+          const SetGroupOverride(rationale: '', scope: 'LL_RCC_HSE'),
+          const ClearGroupOverride(rationale: '', scope: 'LL_RCC_LSI'), // overrides LSI
         ],
         hookOverrides: {},
         hookOverrideScopes: {},

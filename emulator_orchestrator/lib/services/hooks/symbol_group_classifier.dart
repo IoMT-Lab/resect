@@ -1,5 +1,5 @@
+import '../../core/symbol_tokens.dart';
 import '../../data/models/symbol_group.dart';
-import '../comms/comms_classifier.dart' show tokenize;
 import 'hook_catalog.dart';
 
 /// Recognizes peripheral "object" groups from firmware symbol names and gives

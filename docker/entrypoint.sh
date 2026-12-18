@@ -29,6 +29,21 @@ export HOME=$(getent passwd "$USER_ID" | cut -d: -f6)
 # Create a symlink at $HOME/.config pointing to /static_home
 mkdir -p /static_home
 ln -snf /static_home "$HOME/.config"
+
+# Managed tool installs (Ghidra + its Temurin JRE) land in
+# $HOME/.local/share/resect. Containers are run with --rm, so without this
+# symlink every run would re-download ~1GB. Point it at the persistent volume.
+mkdir -p /static_home/share-resect "$HOME/.local/share"
+ln -snf /static_home/share-resect "$HOME/.local/share/resect"
+
+# GhidraInstaller writes GHIDRA_DIR back into resect.config once it has
+# installed. The baked /resect.config lives in the image layer and dies with
+# the container, so keep the live config on the volume and seed it once.
+if [ ! -f /static_home/resect.config ] && [ -f /resect.config ]; then
+    cp /resect.config /static_home/resect.config
+fi
+export RESECT_CONFIG=/static_home/resect.config
+
 chown -R "$USER_ID":"$GROUP_ID" "$HOME"
 chown -R "$USER_ID":"$GROUP_ID" /static_home
 
@@ -66,8 +81,12 @@ case "$MODE" in
         exec gosu "$CONTAINER_USER" "resect"
         ;;
     *)
-        echo "Invalid mode: $MODE. Options are: cli, gui, vnc"
-        exit 1
+        # Anything else is a command to run as the user. Without this, callers
+        # had to pass --entrypoint "" to run e.g. resect-cli with arguments,
+        # which skipped this script entirely — and with it the persistent
+        # symlinks and RESECT_CONFIG set up above, so managed Ghidra/JRE
+        # installs landed in a throwaway layer and were re-downloaded each run.
+        exec gosu "$CONTAINER_USER" "$@"
         ;;
 esac
 

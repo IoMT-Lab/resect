@@ -1,3 +1,4 @@
+import '../../core/symbol_tokens.dart';
 import '../../data/models/call_graph.dart';
 import '../../data/models/comms_assignment.dart';
 
@@ -7,7 +8,7 @@ import '../../data/models/comms_assignment.dart';
 /// which uses case-insensitive substring matching on symbol names, and a
 /// future engine-driven impl (e.g. instruction-pattern analysis). Both
 /// produce the same shape — a map keyed by symbol name with the protocol
-/// class and, when detectable, a read/write role.
+/// class.
 ///
 /// Classifiers do NOT touch the [Emulator]; the orchestrator merges their
 /// output with any persisted user reassignments. Symbols whose substring
@@ -39,14 +40,11 @@ abstract class CommsClassifier {
 ///     uppercase form, and the prefix is 1–3 uppercase letters (catches
 ///     NXP-style `LPI2C`/`LPSPI`/`LPUART`/`HSI2C`/`FSUART`).
 ///
-/// Role matches when any token equals one of `receive`/`recv`/`read`/`get`
-/// (read) or `transmit`/`write`/`send`/`put` (write).
-///
 /// Catches all common SDKs implicitly (STM HAL/LL, Nordic nrf_drv_*/nrfx_*,
 /// ESP-IDF i2c_master_*, NXP LPI2C_*, TI, Microchip, Renesas, Arduino-style,
 /// generic snake_case) without per-vendor pattern lists. Semantically
 /// i2c-adjacent names like `prepare_i2c_buffer` still surface; the user
-/// dismisses them into `unclassified` if they don't want them virtualized.
+/// dismisses them into `unclassified` if they don't want them surfaced.
 class NamePatternCommsClassifier implements CommsClassifier {
   const NamePatternCommsClassifier();
 
@@ -58,9 +56,6 @@ class NamePatternCommsClassifier implements CommsClassifier {
     CommsClass.spi: (suffix: 'SPI', synonyms: {'spi'}),
     CommsClass.uart: (suffix: 'UART', synonyms: {'uart', 'usart'}),
   };
-
-  static const _readTokens = {'receive', 'recv', 'read', 'get'};
-  static const _writeTokens = {'transmit', 'write', 'send', 'put'};
 
   @override
   Map<String, CommsAssignment> classify(CallGraph graph) {
@@ -74,12 +69,24 @@ class NamePatternCommsClassifier implements CommsClassifier {
     return out;
   }
 
+  /// The Renode peripheral namespace this symbol's own name points at:
+  /// `uart_putc` -> `UART`, `i2c_write` -> `I2C`. Null when the name says
+  /// nothing about a protocol.
+  ///
+  /// Peripheral discovery uses this to narrow the catalog. Register offsets
+  /// alone cannot: measured against renode 1.16.1-f47391a4, five shipped types
+  /// declare exactly the five registers DispensingCabinet's UART driver
+  /// touches, among them a watchdog, a PS/2 controller and a DMA bridge. The
+  /// firmware's own naming is the evidence that separates them.
+  String? namespaceFor(String symbol) {
+    final protocol = _matchProtocol(tokenize(symbol));
+    return protocol == null ? null : _protocols[protocol]!.suffix;
+  }
+
   CommsAssignment? _classifyOne(String name) {
-    final tokens = tokenize(name);
-    final protocol = _matchProtocol(tokens);
+    final protocol = _matchProtocol(tokenize(name));
     if (protocol == null) return null;
-    final role = _matchRole(tokens);
-    return CommsAssignment(protocol: protocol, role: role);
+    return CommsAssignment(protocol: protocol);
   }
 
   CommsClass? _matchProtocol(List<String> tokens) {
@@ -96,15 +103,6 @@ class NamePatternCommsClassifier implements CommsClassifier {
           return entry.key;
         }
       }
-    }
-    return null;
-  }
-
-  CommsRole? _matchRole(List<String> tokens) {
-    for (final raw in tokens) {
-      final lower = _stripTrailingDigits(raw).toLowerCase();
-      if (_readTokens.contains(lower)) return CommsRole.read;
-      if (_writeTokens.contains(lower)) return CommsRole.write;
     }
     return null;
   }
@@ -145,54 +143,4 @@ class NamePatternCommsClassifier implements CommsClassifier {
     }
     return end == s.length ? s : s.substring(0, end);
   }
-}
-
-/// Splits [name] into tokens for comms classification. Public so tests can
-/// pin the tokenization independently of the classifier's matching rules.
-///
-/// Splitting rules:
-///   - boundary at every `_`
-///   - boundary at every lower→Upper transition (`aB` → `a`, `B…`)
-///   - boundary at every Upper→Upper-followed-by-lower transition
-///     (`LPSPIMaster` → `LPSPI`, `Master`)
-List<String> tokenize(String name) {
-  final out = <String>[];
-  for (final part in name.split('_')) {
-    if (part.isEmpty) continue;
-    out.addAll(_splitCamel(part));
-  }
-  return out;
-}
-
-List<String> _splitCamel(String s) {
-  if (s.length <= 1) return [s];
-  final out = <String>[];
-  var start = 0;
-  for (var i = 1; i < s.length; i++) {
-    final prev = s.codeUnitAt(i - 1);
-    final cur = s.codeUnitAt(i);
-    final prevLower = prev >= 0x61 && prev <= 0x7A;
-    final prevUpper = prev >= 0x41 && prev <= 0x5A;
-    final curUpper = cur >= 0x41 && cur <= 0x5A;
-
-    // lower→Upper: e.g. "aB" in "LcdSpi" splits between 'd' and 'S'.
-    if (prevLower && curUpper) {
-      out.add(s.substring(start, i));
-      start = i;
-      continue;
-    }
-    // Upper→Upper-followed-by-lower: e.g. in "LPSPIMaster", at position 5
-    // ('I' then 'M' then 'a') split between 'I' and 'M' so "LPSPI" stays
-    // intact and "Master" becomes its own token.
-    if (prevUpper && curUpper && i + 1 < s.length) {
-      final next = s.codeUnitAt(i + 1);
-      final nextLower = next >= 0x61 && next <= 0x7A;
-      if (nextLower) {
-        out.add(s.substring(start, i));
-        start = i;
-      }
-    }
-  }
-  out.add(s.substring(start));
-  return out;
 }

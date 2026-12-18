@@ -1,93 +1,144 @@
 import '../../data/models/comms_assignment.dart';
-import '../../data/models/emulator.dart';
-import '../../services/hooks/hook_catalog.dart';
-import '../hook_spec.dart';
 
-/// Built-in device handler kinds available for a virtualized comms bus.
-enum CommsDeviceHandlerKind { zero, random }
-
-/// Per-protocol bus configuration (UDP port + device handler + virtualized
-/// flag). Session-scoped in the UI; the CLI builds one directly.
+/// Built-in host-side devices a peripheral endpoint can be attached to.
 ///
-/// Moved here from the UI so both the Flutter app and the headless CLI build
-/// comms hooks through the identical path — virtualizing an interdependent
-/// protocol like I2C as a UNIT is the whole point of this machinery, and it
-/// can't be reproduced by stubbing individual symbols.
+/// `zero` and `random` are gone with the UDP request/response model: over a
+/// byte stream there is no read to fill. See `device_handler.dart`.
+enum CommsDeviceHandlerKind { silent, echo, scripted }
+
+/// Per-protocol endpoint configuration.
+///
+/// ## One definition, not three
+///
+/// This used to disagree with itself in three places: `defaultCommsConfigs`
+/// built configs with `virtualized: true`, the UI's
+/// `commsProtocolConfigProvider` built them with `virtualized: false`, and
+/// this constructor defaulted every protocol to port 1234 regardless. Which
+/// one a run got depended on which surface started it. [defaultPort] and
+/// [defaultsFor] below are now the only source, and the constructor requires
+/// a port so it cannot quietly invent one.
 class CommsProtocolConfig {
   const CommsProtocolConfig({
-    this.port = 1234,
-    this.handler = CommsDeviceHandlerKind.zero,
-    this.virtualized = false,
-    this.fillUnmappedWithReturnZero = true,
+    required this.port,
+    this.handler = CommsDeviceHandlerKind.silent,
+    this.attached = false,
   });
 
+  /// TCP port of the peripheral's socket endpoint — the one Renode opens with
+  /// `CreateServerSocketTerminal`, which Resect connects *to*. The old field
+  /// of the same name was a UDP port Resect listened on.
   final int port;
-  final CommsDeviceHandlerKind handler;
-  final bool virtualized;
 
-  /// When [virtualized] is on, any symbol in this class with a known protocol
-  /// but no read/write role gets the catalog's default return0 hook instead
-  /// of being left to run the firmware's real implementation. Default on —
-  /// the bus virtualization promise is "this protocol is covered."
-  final bool fillUnmappedWithReturnZero;
+  final CommsDeviceHandlerKind handler;
+
+  /// Whether Resect attaches a host-side device to this bus.
+  ///
+  /// Named for what it does. The old `virtualized` meant "replace the
+  /// firmware's driver with a forwarding hook", which is no longer a thing
+  /// that happens.
+  final bool attached;
 
   CommsProtocolConfig copyWith({
     int? port,
     CommsDeviceHandlerKind? handler,
-    bool? virtualized,
-    bool? fillUnmappedWithReturnZero,
+    bool? attached,
   }) =>
       CommsProtocolConfig(
         port: port ?? this.port,
         handler: handler ?? this.handler,
-        virtualized: virtualized ?? this.virtualized,
-        fillUnmappedWithReturnZero:
-            fillUnmappedWithReturnZero ?? this.fillUnmappedWithReturnZero,
+        attached: attached ?? this.attached,
       );
+
+  Map<String, dynamic> toJson() => {
+        'port': port,
+        'handler': handler.name,
+        'attached': attached,
+      };
+
+  /// Tolerant on every field: this is session configuration, and a value a
+  /// newer build wrote should not stop an older one opening the project.
+  factory CommsProtocolConfig.fromJson(
+    Map<String, dynamic> json, {
+    int fallbackPort = 1234,
+  }) =>
+      CommsProtocolConfig(
+        port: (json['port'] as num?)?.toInt() ?? fallbackPort,
+        handler: CommsDeviceHandlerKind.values.firstWhere(
+          (h) => h.name == json['handler'],
+          orElse: () => CommsDeviceHandlerKind.silent,
+        ),
+        attached: json['attached'] as bool? ?? false,
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CommsProtocolConfig &&
+          other.port == port &&
+          other.handler == handler &&
+          other.attached == attached);
+
+  @override
+  int get hashCode => Object.hash(port, handler, attached);
+
+  @override
+  String toString() =>
+      'CommsProtocolConfig(port: $port, handler: ${handler.name}, '
+      'attached: $attached)';
 }
 
-/// Build the `commsHooks` map the synthesizer expects: for every comms-
-/// classified-and-virtualized symbol with a known role, return a [HookSpec]
-/// (code + scope) generated through the [HookCatalog].
+/// The one table of default ports.
+int defaultPort(CommsClass protocol) => switch (protocol) {
+      CommsClass.i2c => 1234,
+      CommsClass.spi => 1235,
+      CommsClass.uart => 1236,
+      CommsClass.unclassified => 0,
+    };
+
+/// Defaults for [classes]. Nothing is attached by default: connecting a
+/// host-side device is a change in what the firmware sees, and must be asked
+/// for rather than assumed.
+Map<CommsClass, CommsProtocolConfig> defaultsFor(Set<CommsClass> classes) => {
+      for (final c in classes)
+        if (c != CommsClass.unclassified)
+          c: CommsProtocolConfig(port: defaultPort(c)),
+    };
+
+/// Merges user-set configs over the defaults **per protocol**.
 ///
-/// Symbols whose protocol isn't virtualized, or whose role-specific builder
-/// isn't in the catalog yet (e.g. spi), are silently skipped — they'll fall
-/// through to whatever the synthesizer does for them (which for comms-
-/// classified symbols is "bail out" via the overridden-symbol guard).
-///
-/// Symbols with no role but a known protocol get the catalog's default
-/// return0 hook when [CommsProtocolConfig.fillUnmappedWithReturnZero] is on
-/// (default) — so half-classified symbols (`HAL_I2C_StateGet`, MSP init/
-/// deinit helpers, the `I2C_WaitOnFlag*` pollers, etc.) don't hang the
-/// firmware when a protocol is virtualized. The fill-in hook has no scope; it
-/// doesn't participate in the protocol's shared `globals()` context.
-Map<String, HookSpec> buildCommsHooks({
-  required Emulator emulator,
-  required Map<CommsClass, CommsProtocolConfig> configs,
-  required HookCatalog catalog,
+/// The UI used to decide this wholesale: if any one protocol was switched on,
+/// the whole tab's configs won, and otherwise the defaults did — so switching
+/// on UART silently replaced the I2C port too, and switching nothing on
+/// discarded a port the user had typed. Resolution is per protocol now.
+Map<CommsClass, CommsProtocolConfig> resolveCommsConfigs({
+  required Set<CommsClass> classes,
+  Map<CommsClass, CommsProtocolConfig> overrides = const {},
 }) {
-  final hooks = <String, HookSpec>{};
-  for (final entry in emulator.commsAssignments.entries) {
-    final symbol = entry.key;
-    final assignment = entry.value;
-    if (assignment.protocol == CommsClass.unclassified) continue;
-
-    final config = configs[assignment.protocol];
-    if (config == null || !config.virtualized) continue;
-
-    final role = assignment.role;
-    if (role == null) {
-      if (!config.fillUnmappedWithReturnZero) continue;
-      final hook = catalog.build('return', const {'value': 0});
-      hooks[symbol] = (code: hook.code, scope: hook.scope);
-      continue;
-    }
-
-    final kindId = '${assignment.protocol.name}_${role.name}';
-    if (catalog.descriptor(kindId) == null) continue;
-
-    final hook = catalog.build(kindId, {'port': config.port});
-    hooks[symbol] = (code: hook.code, scope: hook.scope);
+  final out = defaultsFor(classes);
+  for (final e in overrides.entries) {
+    if (e.key == CommsClass.unclassified) continue;
+    out[e.key] = e.value;
   }
-  return hooks;
+  return out;
+}
+
+Map<String, dynamic> commsConfigsToJson(
+        Map<CommsClass, CommsProtocolConfig> configs) =>
+    {for (final e in configs.entries) e.key.name: e.value.toJson()};
+
+Map<CommsClass, CommsProtocolConfig> commsConfigsFromJson(
+    Map<String, dynamic> json) {
+  final out = <CommsClass, CommsProtocolConfig>{};
+  for (final e in json.entries) {
+    final cls = CommsClass.values.firstWhere(
+      (c) => c.name == e.key,
+      orElse: () => CommsClass.unclassified,
+    );
+    if (cls == CommsClass.unclassified) continue;
+    out[cls] = CommsProtocolConfig.fromJson(
+      (e.value as Map).cast<String, dynamic>(),
+      fallbackPort: defaultPort(cls),
+    );
+  }
+  return out;
 }

@@ -100,8 +100,13 @@ class DartEmulationController implements EmulationController {
   Stream<bool> get connectionStatus => _connectionController.stream;
 
   @override
-  Future<void> load(String baseImage, String elfPath) async {
-    final repl = Base64Data.fromBytes(await File(baseImage).readAsBytes());
+  Future<void> load(String baseImage, String elfPath,
+      {String? replContent}) async {
+    // A derived platform, when the project has one, is uploaded in place of
+    // the base file's bytes. The base file itself is never written.
+    final repl = replContent != null
+        ? Base64Data.fromBytes(utf8.encode(replContent))
+        : Base64Data.fromBytes(await File(baseImage).readAsBytes());
     final elf = Base64Data.fromBytes(await File(elfPath).readAsBytes());
     await _client.createMachine(repl);
     await _client.loadFirmware(elf);
@@ -208,6 +213,10 @@ class DartEmulationController implements EmulationController {
     }
     await _client.callMany(cmds);
   }
+
+  @override
+  Future<List<String>> execMonitor(List<String> commands) =>
+      _client.callMany(commands);
 
   /// Build the `sysbus AddHookAtSymbol` line for the variable-reference form
   /// (a previously-`set` hook variable referenced by `$name`). Public so it

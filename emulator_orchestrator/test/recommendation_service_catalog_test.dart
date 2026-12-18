@@ -587,7 +587,6 @@ void main() {
           symbol: 'HAL_I2C_Mem_Read',
           kind: HookDecisionKind.comms,
           protocol: 'i2c',
-          role: 'read',
           port: 1234,
         ),
       ]);
@@ -752,7 +751,6 @@ void main() {
           symbol: 'HAL_I2C_Mem_Read',
           kind: HookDecisionKind.comms,
           protocol: 'i2c',
-          role: 'read',
           port: 1234,
         ),
       ]);
@@ -788,7 +786,6 @@ void main() {
           symbol: 'uart_tx',
           kind: HookDecisionKind.comms,
           protocol: 'uart',
-          role: 'write',
           port: 1236,
         ),
       ]);

@@ -523,24 +523,16 @@ String? _commsLockReasonFor(WidgetRef ref, String symbolName) {
   }
 }
 
-/// Human-readable summary of the effective override for a comms-classified
-/// symbol — derived from the symbol's assignment and the protocol's current
-/// Comms-tab config. Matches the table in plan section B3.1.
+/// Human-readable summary of what happens to a comms-classified symbol.
+///
+/// Nothing happens to it: the firmware's own driver runs, against a modeled
+/// peripheral. All this line can usefully say is whether Resect has a
+/// host-side device on the other end of that peripheral's endpoint.
 String _commsHookLabel(CommsAssignment assignment, CommsProtocolConfig config) {
   final proto = assignment.protocol.name;
-  if (!config.virtualized) {
-    return 'none — $proto not virtualized';
-  }
-  switch (assignment.role) {
-    case CommsRole.read:
-      return '$proto read · UDP :${config.port}';
-    case CommsRole.write:
-      return '$proto write · UDP :${config.port}';
-    case null:
-      return config.fillUnmappedWithReturnZero
-          ? 'return0 (fill-in)'
-          : 'none — fill-in off';
-  }
+  return config.attached
+      ? 'driver runs · $proto device on tcp:${config.port}'
+      : 'driver runs · no $proto device attached';
 }
 
 /// Static read-only slot used in place of the FORCE OVERRIDE / PREFERRED

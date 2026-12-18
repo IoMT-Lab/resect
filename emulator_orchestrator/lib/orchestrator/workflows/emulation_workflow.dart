@@ -65,8 +65,8 @@ class EmulationWorkflow {
     List<String>? initCommands,
     bool pauseOnUnhandled = true,
     Map<String, HookSpec> resolvedOverrides = const {},
-    Map<String, HookSpec> commsHooks = const {},
     String? memoryMapPath,
+    String? replContent,
   }) async {
     try {
       _disconnectAllChannels();
@@ -80,10 +80,10 @@ class EmulationWorkflow {
         throw EmulationException('No base image (.repl) file specified in emulator');
       }
 
-      await _loadFirmwareWithRetry(baseImagePath, elfPath);
+      await _loadFirmwareWithRetry(baseImagePath, elfPath,
+          replContent: replContent);
       await _applyMemoryMap(memoryMapPath);
       await _applyForcedOverrides(resolvedOverrides);
-      await _applyCommsHooks(commsHooks);
       await _setupTraceChannels();
       await _setupLifecycleListeners();
       await _startEmulation(
@@ -119,8 +119,8 @@ class EmulationWorkflow {
     List<String>? initCommands,
     bool pauseOnUnhandled = true,
     Map<String, HookSpec> resolvedOverrides = const {},
-    Map<String, HookSpec> commsHooks = const {},
     String? memoryMapPath,
+    String? replContent,
   }) async {
     if (!emulationController.isConnected) {
       return start(
@@ -132,7 +132,6 @@ class EmulationWorkflow {
         initCommands: initCommands,
         pauseOnUnhandled: pauseOnUnhandled,
         resolvedOverrides: resolvedOverrides,
-        commsHooks: commsHooks,
         memoryMapPath: memoryMapPath,
       );
     }
@@ -151,10 +150,10 @@ class EmulationWorkflow {
         throw EmulationException('No base image (.repl) file specified');
       }
 
-      await _loadFirmwareWithRetry(baseImagePath, elfPath);
+      await _loadFirmwareWithRetry(baseImagePath, elfPath,
+          replContent: replContent);
       await _applyMemoryMap(memoryMapPath);
       await _applyForcedOverrides(resolvedOverrides);
-      await _applyCommsHooks(commsHooks);
 
       // Reconnect trace channels for a clean slate.
       traceSource.disconnect();
@@ -274,32 +273,20 @@ class EmulationWorkflow {
     print('Applied ${overrides.length} forced hook overrides');
   }
 
-  /// Install comms-bus hooks (one per assigned/virtualized symbol). Carries
-  /// the per-protocol scope into Renode's `AddHookAtSymbol` so all hooks of
-  /// a protocol share Python globals (see the Workstream B design intent).
-  Future<void> _applyCommsHooks(Map<String, HookSpec> commsHooks) async {
-    if (commsHooks.isEmpty) return;
-    for (final entry in commsHooks.entries) {
-      final hookName = '${entry.key}_comms';
-      await emulationController.defineHook(
-        hookName,
-        entry.value.code,
-        scope: entry.value.scope,
-      );
-    }
-    await emulationController.mapHooks({
-      for (final key in commsHooks.keys) key: '${key}_comms',
-    });
-    print('Applied ${commsHooks.length} comms-bus hooks');
-  }
-
-  Future<void> _loadFirmwareWithRetry(String baseImagePath, String elfPath) async {
-    print('Loading firmware: $baseImagePath and $elfPath');
+  /// [replContent], when given, is the project's derived platform description
+  /// and is uploaded in place of the bytes at [baseImagePath]. The file at
+  /// [baseImagePath] is only ever read — one `.repl` is routinely shared by
+  /// several projects.
+  Future<void> _loadFirmwareWithRetry(String baseImagePath, String elfPath,
+      {String? replContent}) async {
+    print('Loading firmware: $baseImagePath and $elfPath'
+        '${replContent != null ? ' (derived platform)' : ''}');
 
     Object? lastError;
     for (var attempt = 0; attempt < maxLoadRetries; attempt++) {
       try {
-        await emulationController.load(baseImagePath, elfPath);
+        await emulationController.load(baseImagePath, elfPath,
+            replContent: replContent);
         return;
       } catch (e) {
         lastError = e;

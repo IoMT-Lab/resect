@@ -67,7 +67,13 @@ class TraceActivityEvent {
         } else if (userInitiated == true) {
           return 'PAUSED: User requested${symbol != null ? " at $symbol" : ""}';
         } else {
-          return 'PAUSED${symbol != null ? " at $symbol" : ""}';
+          // Neither a fault nor the user: the engine stopped on its own. In
+          // practice this is the run being torn down once the synthesizer's
+          // window closes. Saying so matters — a bare "PAUSED" next to red
+          // unhandled-access rows reads like something went wrong, and there
+          // was no way to tell the two apart.
+          return 'PAUSED: engine-initiated, no unhandled access'
+              '${symbol != null ? " at $symbol" : ""}';
         }
       case TraceActivityEventType.resumed:
         return 'RESUMED';
