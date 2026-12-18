@@ -150,7 +150,17 @@ final componentRegistryProvider = Provider<List<Component>>(
 );
 
 /// Whether a given module (by config key) is enabled in the current config.
-final moduleEnabledProvider = Provider.family<bool, String>((ref, configKey) => ref.watch(systemConfigProvider).values[configKey] == '1');
+final moduleEnabledProvider = Provider.family<bool, String>((ref, configKey) {
+  // Watch the config so a toggle rebuilds dependents, but resolve through the
+  // orchestrator's single predicate so the UI and the headless surfaces cannot
+  // disagree about what an absent key means.
+  final values = ref.watch(systemConfigProvider).values;
+  final raw = values[configKey];
+  if (raw != null && raw.isNotEmpty) {
+    return raw == '1' || raw.toLowerCase() == 'true';
+  }
+  return moduleEnabled(configKey, registry: ref.watch(componentRegistryProvider));
+});
 
 /// Live detection status for a component (by id).
 final componentStatusProvider =

@@ -58,12 +58,43 @@ class InstallEvent {
 
 /// An optional add-on module surfaced in the System Configuration UI. Enable
 /// flags live in `resect.config` under [configKey]; detection is live.
+/// Whether the module behind [configKey] is enabled.
+///
+/// The one definition. Four callers used to test `== '1'` themselves, so a
+/// default could only be changed by changing all of them together — the same
+/// shape as the three disagreeing comms-config defaults, where which
+/// behaviour you got depended on which surface started the run.
+///
+/// Read fresh each call: the user can toggle a module without restarting, and
+/// this is a file read of a few hundred bytes.
+bool moduleEnabled(String configKey, {Iterable<Component>? registry}) {
+  final raw = EnvConfig.load().get(configKey);
+  if (raw == null || raw.isEmpty) {
+    final components = registry ?? buildComponentRegistry();
+    for (final c in components) {
+      if (c.configKey == configKey) return c.defaultEnabled;
+    }
+    return false;
+  }
+  return raw == '1' || raw.toLowerCase() == 'true';
+}
+
 abstract class Component {
   String get id;
   String get title;
   String get description;
   ComponentKind get kind;
   String get configKey;
+
+  /// Whether this module is on when [configKey] is absent.
+  ///
+  /// A fresh clone has no `resect.config` at all — it is gitignored — so
+  /// "absent" is the normal first state, not an edge case. Reading absent as
+  /// off made Ghidra unreachable: the toggle that would turn it on is only
+  /// rendered once the component detects as available, and nothing installs
+  /// it while the module is off. Discovery, which needs it, then failed with
+  /// an instruction nobody could follow.
+  bool get defaultEnabled => false;
 
   /// Whether [install] performs real (user-level) provisioning work.
   bool get installable;
@@ -545,6 +576,14 @@ class GhidraComponent extends Component {
   ComponentKind get kind => ComponentKind.optional;
   @override
   String get configKey => 'MODULE_GHIDRA';
+
+  /// On by default. Peripheral discovery reads the register map out of the
+  /// firmware's own driver, which only exists in Ghidra decompilation, and
+  /// discovery is the difference between a running emulator and a running
+  /// emulator with a dead device. The first call graph fetches Ghidra and a
+  /// JRE automatically — see `SignaturesService.extractFor`.
+  @override
+  bool get defaultEnabled => true;
   @override
   bool get installable => true;
 

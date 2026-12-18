@@ -51,12 +51,19 @@ class AppPaths {
   }
 
   /// Walk up from the current working directory to find the repo root —
-  /// identified by the presence of `install.sh`. Returns null if not found
+  /// identified by the presence of the `justfile`. Returns null if not found
   /// (e.g. an installed app launched outside the source tree).
+  ///
+  /// The sentinel used to be `install.sh`, which was deleted in `44d1fa0`
+  /// when `just` replaced the shell scripts. Nothing noticed, because a
+  /// missing root is not an error — it silently falls back to the per-user
+  /// config directory. So every caller quietly stopped seeing
+  /// `<repo>/resect.config`, including the path the README documents, and a
+  /// config edited in the repo had no effect unless `RESECT_CONFIG` named it.
   static String? findRepoRoot() {
     var dir = Directory.current;
     for (var i = 0; i < 8; i++) {
-      if (File(p.join(dir.path, 'install.sh')).existsSync()) {
+      if (File(p.join(dir.path, 'justfile')).existsSync()) {
         return dir.path;
       }
       final parent = dir.parent;

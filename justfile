@@ -44,9 +44,14 @@ install:
     mkdir -p workdir
 
 [group('Setup')]
-[doc('Pull the latest versions of all images.')]
-@pull:
-    {{COMPOSE}} {{ALL_PROFILES}} pull --policy missing --ignore-pull-failures
+[doc('Pull the pinned versions of all images.')]
+pull:
+    #!/bin/bash
+    set -euo pipefail
+    # Deliberately NOT --ignore-pull-failures. It used to hide a missing
+    # resect tag: `just pull` reported success, and the failure resurfaced
+    # later as the app refusing to start for no stated reason.
+    {{COMPOSE}} {{ALL_PROFILES}} pull --policy missing
 
 #===============================================================================
 # Teardown Recipes
@@ -153,14 +158,49 @@ import-images src:
 # Private recipes
 #===============================================================================
 
-[private]
+[group('Distribution')]
+[doc('Build the resect image from this checkout, tagged RESECT_VER.')]
 build:
     #!/bin/bash
-    if [ "$ALLOW_BUILD" = '1' ]; then
-        {{COMPOSE}} build resect
-    else
-        echo "Error: Building is not allowed. Set ALLOW_BUILD to '1' to enable."
+    set -euo pipefail
+    if [ "$ALLOW_BUILD" != '1' ]; then
+        echo "Refusing to build: set ALLOW_RESECT_BUILD=1 to confirm." >&2
+        echo "Building replaces the pulled image for this checkout." >&2
+        exit 1
     fi
+    BRANCH=$(git -C {{PROJECT_DIR}} rev-parse --abbrev-ref HEAD)
+    SHA=$(git -C {{PROJECT_DIR}} rev-parse --short HEAD)
+    DIRTY=$(git -C {{PROJECT_DIR}} status --porcelain | head -c1)
+    echo "Building resect:$RESECT_VER from $BRANCH @ $SHA${DIRTY:+ (dirty)}"
+    if [ -n "$DIRTY" ]; then
+        echo "WARNING: working tree is dirty; the image will not match any commit." >&2
+    fi
+    {{COMPOSE}} build resect
+
+[group('Distribution')]
+[doc('Push the resect image to the registry. Builds first; refuses on a dirty tree.')]
+publish: build
+    #!/bin/bash
+    set -euo pipefail
+    # A published tag is how everyone else gets the app, and the justfile pins
+    # RESECT_VER — so an image built from the wrong commit resolves silently
+    # and hands people something that merely looks current. Refuse rather than
+    # let that happen quietly.
+    if [ -n "$(git -C {{PROJECT_DIR}} status --porcelain)" ]; then
+        echo "Refusing to publish a dirty tree: commit or stash first." >&2
+        exit 1
+    fi
+    BRANCH=$(git -C {{PROJECT_DIR}} rev-parse --abbrev-ref HEAD)
+    SHA=$(git -C {{PROJECT_DIR}} rev-parse --short HEAD)
+    if ! git -C {{PROJECT_DIR}} merge-base --is-ancestor HEAD "origin/$BRANCH" 2>/dev/null; then
+        echo "Refusing to publish: HEAD is not pushed to origin/$BRANCH." >&2
+        echo "Nobody could reproduce this image from the repository." >&2
+        exit 1
+    fi
+    echo "Publishing resect:$RESECT_VER from $BRANCH @ $SHA"
+    read -p "Continue? [y/N] " -n 1 -r; echo
+    [[ $REPLY =~ ^[Yy]$ ]] || exit 1
+    docker push nexus.medmakers.io/docker/resect:$RESECT_VER
 
 [private]
 @print_gpu_status:

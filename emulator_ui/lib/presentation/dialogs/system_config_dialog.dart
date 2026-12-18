@@ -400,6 +400,18 @@ class _SystemConfigDialogState extends ConsumerState<SystemConfigDialog> {
     );
     // Re-detect after an install attempt.
     ref.invalidate(componentStatusProvider(c.id));
+
+    // Turn the module on if the install worked. Installing a component and
+    // then leaving it disabled is not a state anyone asks for, and it was the
+    // last half of a closed loop: the toggle only appears once a component
+    // detects as available, so a user who pressed Install had to then find a
+    // switch that did not exist a moment earlier.
+    final status = await ref.read(componentStatusProvider(c.id).future);
+    if (status.available && !ref.read(moduleEnabledProvider(c.configKey))) {
+      await (ref.read(systemConfigProvider.notifier)..setBool(c.configKey, true))
+          .save();
+      if (mounted) setState(() {});
+    }
   }
 
   /// Show the card-based Gemma 4 model picker before kicking off the

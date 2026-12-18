@@ -8,9 +8,11 @@ equivalent:
   [Renode](@ref gloss_renode), Ollama, the models, and Resect. Nothing to
   install but Docker, and it is what most people running Resect will use.
   Start here.
-- **The host path** — `./install.sh` builds and runs the Flutter app
-  natively. This is the development setup, and the only way to work on the
-  UI.
+- **The host path** — build and run the Flutter app natively with
+  `flutter build linux` / `flutter run -d linux` from `emulator_ui/`. This is
+  the development setup, and the only way to work on the UI. The shell
+  installer that used to drive it is gone; what it provisioned, the app now
+  installs on demand.
 
 ## The container path
 
@@ -18,10 +20,10 @@ Requirements: Docker with the Compose plugin, and enough disk for the
 images plus a few GB of model weights.
 
     git clone <this repo> && cd resect
-    ./scripts/install.sh     # once: pulls the LLM models into a persistent volume
-    ./scripts/run_cli.sh
+    just install     # once: pulls the LLM models into a persistent volume
+    just run_cli
 
-`install.sh` is the slow step (several GB of model weights: `gemma4:e4b` +
+`just install` is the slow step (several GB of model weights: `gemma4:e4b` +
 `nomic-embed-text`); it is idempotent, and nothing LLM-flavored works until
 it has run once. `run_cli.sh` then lands you in a shell in `/workdir` — a
 bind mount of `./workdir` on the host — with the CLI on your `PATH`:
@@ -37,19 +39,23 @@ first; everything the run writes — the project, [manifests](@ref gloss_manifes
 auto-tune reports — appears back on the host, owned by you.
 
 For the desktop app in a container there are two modes:
-`./scripts/run_gui.sh` opens it on your own display (native Wayland/X11
-passthrough), and `./scripts/run_vnc.sh` serves it on a virtual display —
-connect a VNC client to `localhost:5900`. Full detail, including what the
-image deliberately doesn't contain, is @ref containers.
+`just run_gui` opens it on your own display (native Wayland/X11
+passthrough), and `just run_vnc` serves it on a virtual display — connect a
+VNC client to `localhost:5900`. Full detail, including what the image does
+and does not contain, is @ref containers.
 
 ## The host path
 
-Ubuntu/Pop!_OS assumed. From the repository root:
+Ubuntu/Pop!_OS assumed. You need the Flutter SDK and
+`binutils-arm-none-eabi`; everything else the app provisions itself. From the
+repository root:
 
-    ./install.sh
+    cd emulator_ui && flutter run -d linux
 
-The installer installs everything it needs — you should not need to install
-anything by hand. It:
+There is no longer a shell installer. What it used to do by hand now happens
+on demand: Ghidra and its Java runtime install themselves the first time a
+call graph is extracted, and Ollama installs from Tools ▸ System
+Configuration ▸ Modules. For reference, the old installer:
 
 1. installs the system packages (build toolchain, GTK dev headers,
    `binutils-arm-none-eabi` for objdump-based
@@ -57,16 +63,14 @@ anything by hand. It:
 2. finds or installs the Flutter SDK (git clone, Linux desktop only),
 3. resolves the Dart workspace (`dart pub get` — the engine packages come
    from the hosted package repository; see @ref workspace_layout), and
-4. seeds `resect.config`, the key=value file shared by the app and the shell
-   scripts.
+4. seeded `resect.config`, the key=value file the app reads.
 
-One optional flag: `./install.sh --with-vagrant-test` also installs
-VirtualBox + Vagrant for the CI test harness (~250 MB — skip it unless you
-need the "Run Vagrant Test" feature).
-
-Then launch the app:
-
-    ./run.sh
+`resect.config` is **not** in the repository, and nothing seeds it now. An
+absent file is fine: every setting falls back to a default, and each module
+falls back to the default declared on its `Component` — Ghidra is on, because
+peripheral discovery reads the firmware's driver out of its decompilation and
+cannot work without it. The file is written the first time you change
+something in System Configuration, and it lands at `<repo>/resect.config`.
 
 (`--regen` forces Drift code generation after a database schema change.) On
 first run a setup wizard — the System Configuration dialog — walks you
@@ -82,10 +86,9 @@ choices:
   (`renode -p --disable-gui --server-mode --server-mode-port 5000`). Note
   that scoped hooks need the **patched** portable build this project pins —
   see @ref workspace_layout. One wrinkle: `RENODE_HOST` is honored at
-  runtime, but `install.sh` does not seed it and the System Configuration
-  dialog does not offer it (its schema carries `RENODE_PORT` but no host
-  key) — pointing it somewhere other than localhost means hand-editing
-  `resect.config`.
+  runtime, but nothing seeds it and the System Configuration dialog does not
+  offer it (its schema carries `RENODE_PORT` but no host key) — pointing it
+  somewhere other than localhost means hand-editing `resect.config`.
 - **Ollama**, for everything with "LLM" in the name. Detection is
   HTTP-first: a reachable daemon at `LLM_OLLAMA_HOST` — the compose
   service, or a remote host — is authoritative, with no local binary
@@ -120,7 +123,8 @@ several rounds with the Auto-tune button (@ref autotune).
 
 ## In short
 
-`./scripts/run_cli.sh` for the containerized stack — the canonical path, and
-the one to verify changes against. `./install.sh` + `./run.sh` for native
-development, remembering that Renode, Ollama, and Ghidra are yours to
-provide. Either way the first project is Create → Call Graph → Synthesize.
+`just run_cli` for the containerized stack — the canonical path, and the one
+to verify changes against. `flutter run -d linux` from `emulator_ui/` for
+native development, remembering that Renode is yours to provide; Ghidra and
+Ollama install themselves. Either way the first project is Create → Call
+Graph → Synthesize.

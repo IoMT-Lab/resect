@@ -574,9 +574,10 @@ just uninstall   # down -v — DESTROYS the state + model volumes
 The run scripts pass `HOST_UID`/`HOST_GID` through, so files written into
 `./workdir` (projects, manifests, auto-tune reports) stay owned by you —
 and `workdir/` is gitignored apart from the shipped example files. The
-in-image `resect.config` points Resect at the `renode` and `ollama` services;
-it deliberately contains no Ghidra, so headless runs have no decompilation —
-see `docs/pages/containers.md`.
+in-image `resect.config` points Resect at the `renode` and `ollama` services
+and turns the Ghidra module on, so headless runs get decompilation — Ghidra
+and its JRE install themselves into the persistent volume on first use. See
+`docs/pages/containers.md`.
 
 ## Install
 
@@ -587,8 +588,24 @@ git clone git@github.com:IoMT-Lab/resect.git
 cd resect
 
 # Containers (no host toolchain needed):
+just pull       # fetch the pinned images — fails loudly if a tag is missing
 just install    # once — model pull
 just run_cli
+```
+
+`just pull` is the step that tells you whether the app image for the pinned
+`RESECT_VER` actually exists in the registry. If it does not, build it from
+this checkout instead:
+
+```bash
+ALLOW_RESECT_BUILD=1 just build    # build resect:<RESECT_VER> from HEAD
+ALLOW_RESECT_BUILD=1 just publish  # build, then push it to the registry
+```
+
+`publish` refuses a dirty tree, and refuses when `HEAD` has not been pushed —
+a published tag is how everyone else gets the app, and the justfile pins the
+version, so an image built from an unreachable commit resolves silently and
+hands people something that merely looks current.
 
 
 ## Run
@@ -596,7 +613,7 @@ just run_cli
 ```bash
 just run_cli            # container: cli version of the app
 just run_gui            # container: same app, on your own display
-just run_cli            # container: same app, over VNC on localhost:5900
+just run_vnc            # container: same app, over VNC on localhost:5900
 ```
 
 ## CLI

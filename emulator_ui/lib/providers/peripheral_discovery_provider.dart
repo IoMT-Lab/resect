@@ -20,7 +20,12 @@ class DiscoveryIdle extends DiscoveryState {
 }
 
 class DiscoveryRunning extends DiscoveryState {
-  const DiscoveryRunning();
+  const DiscoveryRunning([this.message]);
+
+  /// Progress from the Ghidra pass when discovery has to produce the
+  /// decompilation first — that step downloads Ghidra and a JRE on a fresh
+  /// machine and takes minutes, so saying nothing looks like a hang.
+  final String? message;
 }
 
 class DiscoveryDone extends DiscoveryState {
@@ -76,11 +81,23 @@ class PeripheralDiscoveryController extends StateNotifier<DiscoveryState> {
         }
       }
 
+      final elfPath = emulator.elfFilePath;
       final report = await const PeripheralDiscovery().run(
         elfHash: elfHash,
         db: _ref.read(artifactDatabaseProvider),
         monitor: controller.execMonitor,
         takenNames: _takenNames(emulator),
+        // Produce the decompilation if it is not already stored. The
+        // alternative was refusing with "run the Ghidra signature extraction
+        // first", which named no button anywhere in the app.
+        extractDecompilation: elfPath == null
+            ? null
+            : () async {
+                final signatures = _ref.read(signaturesServiceProvider);
+                await for (final progress in signatures.extractFor(elfPath)) {
+                  state = DiscoveryRunning(progress.message);
+                }
+              },
       );
       state = DiscoveryDone(report);
     } catch (e) {

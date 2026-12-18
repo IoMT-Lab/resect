@@ -12,6 +12,7 @@ library;
 
 import 'dart:convert';
 
+import '../../config/component.dart';
 import '../../data/database/artifact_database.dart';
 import '../../data/models/comms_assignment.dart';
 import '../../data/models/platform_spec.dart';
@@ -54,28 +55,53 @@ class DiscoveryReport {
 class PeripheralDiscovery {
   const PeripheralDiscovery();
 
+  /// Read fresh each call: the user can toggle the module without restarting,
+  /// and this is a file read of a few hundred bytes.
+  bool get ghidraEnabled => moduleEnabled('MODULE_GHIDRA');
+
   /// Runs a pass against the firmware identified by [elfHash].
   ///
   /// [monitor] runs Monitor commands against the live engine —
   /// `EmulationController.execMonitor`. [takenNames] are names already in
   /// use, so a proposal never collides with a declaration in the base
   /// `.repl`; Renode rejects the whole platform on a duplicate.
+  /// [extractDecompilation], when given, is run if the artifact DB holds no
+  /// decompilation for this firmware yet — it is the same Ghidra pass the
+  /// call-graph source performs, and it installs Ghidra on first use.
+  ///
+  /// It exists because the alternative was telling the user to "run the Ghidra
+  /// signature extraction first", which named no button in the app and no
+  /// flag on the CLI. On a fresh clone that message was the whole experience:
+  /// `resect.config` is not in the repository, so `MODULE_GHIDRA` is unset,
+  /// the call graph comes from objdump, no decompilation is ever stored, and
+  /// discovery refused with an instruction nobody could follow.
   Future<DiscoveryReport> run({
     required String elfHash,
     required ArtifactDatabase db,
     required Future<List<String>> Function(List<String>) monitor,
     Set<String> takenNames = const {},
+    Future<void> Function()? extractDecompilation,
   }) async {
-    final rows = await db.decompilationsFor(elfHash);
+    var rows = await db.decompilationsFor(elfHash);
+    if (rows.isEmpty && extractDecompilation != null && ghidraEnabled) {
+      await extractDecompilation();
+      rows = await db.decompilationsFor(elfHash);
+    }
     if (rows.isEmpty) {
-      return const DiscoveryReport(
-        proposals: [],
-        regions: [],
+      return DiscoveryReport(
+        proposals: const [],
+        regions: const [],
         catalogSize: 0,
         registerableTypes: 0,
-        note: 'No decompilation stored for this firmware yet. Run the Ghidra '
-            'signature extraction first — discovery reads the driver, not the '
-            'running emulator.',
+        note: ghidraEnabled
+            ? 'Ghidra produced no decompilation for this firmware, so there '
+                'is no driver to read. Check the extraction in Tools ▸ System '
+                'Configuration.'
+            : 'Discovery reads the register map out of the firmware\'s own '
+                'driver, which needs Ghidra. Turn on the Ghidra module in '
+                'Tools ▸ System Configuration ▸ Modules — it installs itself '
+                'and a Java runtime on first use — then load the call graph '
+                'and try again.',
       );
     }
     final sources = {

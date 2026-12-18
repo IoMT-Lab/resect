@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:emulator_orchestrator/config/component.dart';
 import 'package:emulator_orchestrator/config/env_config.dart';
 import 'package:emulator_orchestrator/data/database/artifact_database.dart';
 import 'package:emulator_orchestrator/data/models/auto_tune_config.dart';
@@ -340,6 +341,19 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
         db: orchestrator.artifactDb,
         monitor: orchestrator.emulationController.execMonitor,
         takenNames: baseReplNames(baseText),
+        // With MODULE_GHIDRA on, the call-graph pass above already stored the
+        // decompilation and this is a no-op. It matters when the call graph
+        // came from somewhere else, so discovery produces what it needs
+        // rather than refusing with an instruction.
+        extractDecompilation: () async {
+          final signatures = SignaturesService(
+            db: orchestrator.artifactDb,
+            ghidraInstaller: GhidraInstaller(),
+          );
+          await for (final p in signatures.extractFor(elfPath)) {
+            stderr.writeln('[ghidra] ${p.message}');
+          }
+        },
       );
       if (report.note != null) {
         stderr.writeln('[discovery] ${report.note}');
@@ -1203,7 +1217,7 @@ EmulationOrchestrator _createOrchestrator() {
   // The UI picks a Ghidra-backed call graph when MODULE_GHIDRA=1; the CLI used
   // to always take the objdump path, so decompilation was unreachable headless.
   final artifactDb = ArtifactDatabase();
-  final ghidraOn = (EnvConfig.load().get('MODULE_GHIDRA') ?? '') == '1';
+  final ghidraOn = moduleEnabled('MODULE_GHIDRA');
   return EmulationOrchestrator(
     engineLifecycle: engine.lifecycle,
     emulationController: engine.controller,

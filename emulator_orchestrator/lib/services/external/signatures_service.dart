@@ -7,6 +7,7 @@ import 'package:drift/drift.dart';
 import 'package:path/path.dart' as p;
 import 'package:resect_signatures/resect_signatures.dart';
 
+import '../../config/component.dart';
 import '../../config/env_config.dart';
 import '../../data/database/artifact_database.dart';
 import 'ghidra_installer.dart';
@@ -61,8 +62,7 @@ class SignaturesService {
   /// Reads `MODULE_GHIDRA` from `resect.config` each call — cheap
   /// (file read of a few hundred bytes) and avoids stale state if
   /// the user toggles the module without restarting the app.
-  bool get _enabled =>
-      (EnvConfig.load().get('MODULE_GHIDRA') ?? '') == '1';
+  bool get _enabled => moduleEnabled('MODULE_GHIDRA');
 
   /// Resolved Ghidra install dir from `GHIDRA_DIR`, or null if the
   /// config var isn't set (in which case extraction will throw with

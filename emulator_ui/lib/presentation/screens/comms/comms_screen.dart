@@ -597,9 +597,10 @@ class _DiscoverySection extends ConsumerWidget {
               style: TextStyle(
                   color: AppTheme.textMuted, fontSize: 11, height: 1.4),
             ),
-          DiscoveryRunning() => const Text(
-              'Reading decompilation and querying the engine…',
-              style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+          DiscoveryRunning(:final message) => Text(
+              message ?? 'Reading decompilation and querying the engine…',
+              style: const TextStyle(
+                  color: AppTheme.textMuted, fontSize: 11, height: 1.4),
             ),
           DiscoveryFailed(:final message) => Text(
               message,

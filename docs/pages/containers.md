@@ -145,11 +145,16 @@ Read that list as a statement of what the container path *is*:
 - **objdump is present**, so [call-graph](@ref gloss_call_graph) extraction
   works (`binutils-arm-none-eabi` is installed in the runtime image).
 - **`SETUP_DONE=1`** suppresses the first-run setup wizard in the GUI.
-- **There is no Ghidra**, no `GHIDRA_DIR`, and no `MODULE_GHIDRA`. So no
-  signatures, no decompiled bodies, no `HookClassifier` bindings, no
-  decompilation in [RAG](@ref gloss_rag) retrieval — the annotation layer
-  described in @ref pre_synthesis is absent, and with it the frontier
-  annotations @ref autotune_decisions relies on. The LLM stack, by
+- **`MODULE_GHIDRA=1`**, but no `GHIDRA_DIR` — Ghidra and a Temurin JRE are
+  not in the image. `SignaturesService.extractFor` fetches both on first use
+  into `/static_home`, which the `resect-state` volume persists, so the
+  download happens once rather than on every `--rm` run. That first call-graph
+  extraction is therefore slow and reports progress as it downloads. With it
+  come signatures, decompiled bodies, `HookClassifier` bindings and
+  decompilation in [RAG](@ref gloss_rag) retrieval — and
+  [peripheral discovery](@ref comms_virtualization), which reads the register
+  map out of the firmware's own driver and cannot work without it. The LLM
+  stack, by
   contrast, is explicitly on: `MODULE_LLM_HOOKGEN=1` (and the CLI wires
   the recommender and the hook generator unconditionally anyway), so
   auto-tune runs — it just reasons from names rather than from bodies.
