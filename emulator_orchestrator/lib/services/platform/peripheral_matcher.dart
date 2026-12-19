@@ -35,6 +35,7 @@ import '../../data/models/platform_spec.dart';
 import '../comms/comms_classifier.dart';
 import 'mmio_extractor.dart';
 import 'peripheral_catalog.dart';
+import 'repl_renderer.dart' show replReservedNames;
 
 class PeripheralMatch {
   final CatalogEntry entry;
@@ -265,6 +266,12 @@ String? _nameFromSymbols(MmioRegion region) {
 /// device in Monitor commands; nothing about the hardware is being asserted by
 /// calling it `uart0` instead of `uart`.
 String _unique(String name, Set<String> taken) {
+  // A name the grammar reserves is not a clash — it is a syntax error that
+  // rejects the entire platform. Discovery derives names from the firmware's
+  // symbols, and `reset_handler`/`reset_vector` reduce to exactly `reset`.
+  if (replReservedNames.contains(name.toLowerCase())) {
+    return _unique('${name}0', taken);
+  }
   if (!taken.contains(name)) return name;
   for (var i = 0;; i++) {
     final candidate = '$name$i';

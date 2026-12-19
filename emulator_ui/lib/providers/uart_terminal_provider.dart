@@ -113,6 +113,7 @@ class UartTerminalController {
     // reads a disposed Ref.
     _ref.onDispose(() {
       _disposed = true;
+      _retry?.cancel();
       _watch?.cancel();
       for (final b in _buffers.values) {
         b.dispose();
@@ -127,7 +128,17 @@ class UartTerminalController {
   final Map<String, UartTerminalBuffer> _buffers = {};
   final Set<String> _supervised = {};
   StreamSubscription<List<PeripheralLink>>? _watch;
+  Timer? _retry;
   var _reattaching = false;
+
+  /// How often to retry an endpoint that is not attached.
+  ///
+  /// Link-change events alone are not enough. The socket terminal is created
+  /// by the run's init commands and destroyed by every synthesizer reset, so
+  /// an attach attempted a moment too early fails — and then no further link
+  /// event arrives, because nothing changed. The pane stayed empty for the
+  /// rest of the run with Renode listening the whole time.
+  static const _retryInterval = Duration(seconds: 2);
 
   /// Scrollback for [peripheral], created on first use and kept afterwards.
   UartTerminalBuffer bufferFor(String peripheral) =>
@@ -159,6 +170,12 @@ class UartTerminalController {
     // every link change, including the drop that *is* a run ending — and
     // "nothing is listening" is true and useless at that moment.
     await _reattachDropped(announceFailures: true);
+
+    _retry?.cancel();
+    _retry = Timer.periodic(_retryInterval, (_) {
+      if (_disposed || _supervised.isEmpty) return;
+      unawaited(_reattachDropped());
+    });
   }
 
   /// Stop supervising and drop exactly the links this controller opened.
@@ -166,6 +183,8 @@ class UartTerminalController {
   /// Scrollback is kept: a run ending is not a reason to lose what the
   /// firmware said.
   Future<void> stop() async {
+    _retry?.cancel();
+    _retry = null;
     await _watch?.cancel();
     _watch = null;
     if (_disposed) return;

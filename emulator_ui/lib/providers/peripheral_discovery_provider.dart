@@ -87,6 +87,14 @@ class PeripheralDiscoveryController extends StateNotifier<DiscoveryState> {
         db: _ref.read(artifactDatabaseProvider),
         monitor: controller.execMonitor,
         takenNames: _takenNames(emulator),
+        // Lets discovery skip regions the board already claims. Read here
+        // rather than from the Monitor: discovery runs before any machine
+        // exists, so `peripherals` answers "Select active machine first."
+        baseRepl: switch (emulator.baseImagePath) {
+          final String path when File(path).existsSync() =>
+            File(path).readAsStringSync(),
+          _ => null,
+        },
         // Produce the decompilation if it is not already stored. The
         // alternative was refusing with "run the Ghidra signature extraction
         // first", which named no button anywhere in the app.

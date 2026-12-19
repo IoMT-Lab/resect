@@ -261,6 +261,11 @@ class EmulationOrchestrator {
       startFrom: startFrom,
       endAt: endAt,
     initCommands: initCommands,
+      // Without this the synthesizer's per-iteration reload wired nothing:
+      // the first load opened the socket terminal, the first reset destroyed
+      // it, and every reload after that passed an empty list. The pane went
+      // dead one iteration into every run while Renode still held the port.
+      endpointCommands: endpointCommands,
       maxIterations: maxIterations,
       hookPreferences: hookPreferences,
       hookOverrides: hookOverrides,

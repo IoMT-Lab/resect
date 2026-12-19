@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:async';
 
 import 'package:emulator_orchestrator/orchestrator/engine/emulation_controller.dart';
@@ -26,6 +27,7 @@ uart: UART.CMSDK_APB_UART @ sysbus 0x40004000
 ///
 /// Nothing covered that path, which is why a one-line omission survived.
 void main() {
+  _orchestratorThreadingTests();
   late _RecordingController controller;
   late EmulationWorkflow workflow;
 
@@ -265,4 +267,20 @@ class _NoopGraph implements CallGraphSource {
   @override
   Future<CallGraph> getCallGraph(String elfPath) async =>
       throw UnimplementedError();
+}
+
+void _orchestratorThreadingTests() {
+  test('runSynthesizer hands the endpoint commands to the synthesizer', () {
+    // The orchestrator declared the parameter and dropped it on the floor, so
+    // the synthesizer's per-iteration reload wired no socket terminal: the
+    // first reset killed the one the initial load made, and the terminal pane
+    // was dead for the rest of every run. Asserted against the source because
+    // the failure is a missing argument, not a behaviour the fakes can reach
+    // without a live engine.
+    final src = File('lib/orchestrator/emulation_orchestrator.dart')
+        .readAsStringSync();
+    final call = src.substring(src.indexOf('}) async => synthesizerWorkflow.run('));
+    expect(call.substring(0, call.indexOf(');')),
+        contains('endpointCommands: endpointCommands'));
+  });
 }

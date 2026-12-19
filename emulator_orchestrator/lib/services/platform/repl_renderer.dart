@@ -95,11 +95,39 @@ Set<String> baseReplNames(String baseRepl) {
   return names;
 }
 
+
+/// Words the `.repl` grammar claims for itself, so none of them can be an
+/// entry name.
+///
+/// Taken from Renode's own platform-description parser: `Renode.dll` carries
+/// the grammar's keyword fields `<usingKeyword>`, `<localKeyword>`,
+/// `<resetKeyword>`, `<initKeyword>`, `<preinitKeyword>`, `<newKeyword>` and
+/// `<noneKeyword>`. Rendering one as a name produces
+/// `Error E00: Syntax error, Unexpected reset.; expected entry`, and the whole
+/// platform is rejected — which is how a discovered peripheral named after the
+/// firmware's `reset_*` symbols took every run down before the machine loaded.
+const replReservedNames = {
+  'using',
+  'local',
+  'reset',
+  'init',
+  'preinit',
+  'new',
+  'none',
+};
+
 void _validate(List<PeripheralInstance> peripherals, Set<String> baseNames) {
   final seen = <String>{};
   for (final p in peripherals) {
     if (p.name.trim().isEmpty) {
       throw ArgumentError('Peripheral has an empty name; cannot render it.');
+    }
+    if (replReservedNames.contains(p.name.trim().toLowerCase())) {
+      throw ArgumentError(
+          'Peripheral "${p.name}" uses a name the .repl grammar reserves '
+          '(${replReservedNames.join(', ')}). Renode rejects the whole '
+          'platform with a syntax error before anything loads, so the name '
+          'has to be resolved before rendering.');
     }
     if (p.type.trim().isEmpty) {
       throw ArgumentError(

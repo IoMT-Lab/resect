@@ -339,6 +339,7 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     if (!noDiscover) {
       final baseText = await File(replPath).readAsString();
       final report = await const PeripheralDiscovery().run(
+        baseRepl: baseText,
         elfHash: elfHash,
         db: orchestrator.artifactDb,
         monitor: orchestrator.emulationController.execMonitor,

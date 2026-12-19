@@ -145,9 +145,26 @@ class DartEmulationController implements EmulationController {
   /// through registers whether or not anything is listening, so a socket that
   /// cannot be opened costs that terminal and not the run.
   Future<void> _issueEndpointCommands(List<String> commands) async {
+    // Say what is being wired. When this list is empty the run comes up with
+    // no socket and nothing in the log explains it — which is exactly how a
+    // dead terminal pane looked from the outside.
+    stderr.writeln('[emulation] endpoint wiring: ${commands.length} command(s)'
+        '${commands.isEmpty ? ' — no peripheral in this platform declares a '
+            'socket endpoint' : ''}');
+    for (final command in commands) {
+      stderr.writeln('[emulation]   $command');
+    }
     for (final command in commands) {
       try {
-        await _client.call(command);
+        // `mach set 0` first, in the same batch. `emulation
+        // CreateServerSocketTerminal` is emulation-scoped and works with no
+        // machine selected, but `connector Connect sysbus.<name>` is not — it
+        // failed with "A name in this command does not exist on the current
+        // machine", and `sysbus` alone answered "No such command or device".
+        // The socket then opened and was wired to nothing: the Comms panel
+        // reported the peripheral attached while no firmware output ever
+        // reached it.
+        await _client.callMany(['mach set 0', command]);
       } catch (e) {
         stderr.writeln(
           '[emulation] endpoint wiring skipped — the run continues without '

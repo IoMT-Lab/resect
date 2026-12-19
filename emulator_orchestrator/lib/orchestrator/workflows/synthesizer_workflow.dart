@@ -75,6 +75,20 @@ class SynthesizerWorkflow {
   final _eventController = StreamController<SynthesizerEvent>.broadcast();
   Stream<SynthesizerEvent> get events => _eventController.stream;
 
+  /// Emits [event] unless the controller is already closed.
+  ///
+  /// [dispose] closes it, and the orchestrator that owns this workflow is
+  /// rebuilt whenever a provider it watches changes — `callGraphSourceProvider`
+  /// rebuilds on any `systemConfigProvider` write, for one. When that happened
+  /// mid-run, the in-flight loop reached its completion event and threw
+  /// `Bad state: Cannot add new events after calling close` out of `run()`,
+  /// which the UI reported as a failed launch. A disposed workflow has no
+  /// listeners left to tell; it should fall silent, not take the run down.
+  void _emit(SynthesizerEvent event) {
+    if (_eventController.isClosed) return;
+    _eventController.add(event);
+  }
+
   /// Whether a synthesis run is currently active.
   ///
   /// True from the moment [run] is entered until its `finally`, so it is a
@@ -404,7 +418,7 @@ class SynthesizerWorkflow {
         iteration++;
         currentIterStart = stopwatch.elapsed;
 
-        _eventController.add(SynthesizerIterationStarted(
+        _emit(SynthesizerIterationStarted(
           iteration: iteration,
           currentHookMap: Map.unmodifiable(hookMap),
         ));
@@ -460,7 +474,7 @@ class SynthesizerWorkflow {
             success: true,
             reason: SynthesisTerminationReason.cleanRun,
           );
-          _eventController.add(SynthesizerCompleted(
+          _emit(SynthesizerCompleted(
             iteration: iteration,
             result: result,
           ));
@@ -487,7 +501,7 @@ class SynthesizerWorkflow {
                   ? SynthesisTerminationReason.cancelled
                   : SynthesisTerminationReason.pausedNotResumed,
             );
-            _eventController.add(SynthesizerCompleted(
+            _emit(SynthesizerCompleted(
               iteration: iteration,
               result: result,
             ));
@@ -509,7 +523,7 @@ class SynthesizerWorkflow {
         if (overriddenSymbols.contains(symbol)) {
           print('[Synthesizer] Symbol "$symbol" has a forced override that failed');
           stopwatch.stop();
-          _eventController.add(SynthesizerSymbolExhausted(
+          _emit(SynthesizerSymbolExhausted(
             iteration: iteration,
             symbol: symbol,
           ));
@@ -518,7 +532,7 @@ class SynthesizerWorkflow {
             failedSymbol: symbol,
             reason: SynthesisTerminationReason.forcedOverrideFailed,
           );
-          _eventController.add(SynthesizerCompleted(
+          _emit(SynthesizerCompleted(
             iteration: iteration,
             result: result,
           ));
@@ -610,7 +624,7 @@ class SynthesizerWorkflow {
           print('[Synthesizer] ERROR: No hooks found for "$symbol" — '
               'artifact DB registration may have failed');
           stopwatch.stop();
-          _eventController.add(SynthesizerSymbolExhausted(
+          _emit(SynthesizerSymbolExhausted(
             iteration: iteration,
             symbol: symbol,
           ));
@@ -619,7 +633,7 @@ class SynthesizerWorkflow {
             failedSymbol: symbol,
             reason: SynthesisTerminationReason.symbolExhausted,
           );
-          _eventController.add(SynthesizerCompleted(
+          _emit(SynthesizerCompleted(
             iteration: iteration,
             result: result,
           ));
@@ -675,7 +689,7 @@ class SynthesizerWorkflow {
 
         if (atExhaustion) {
           stopwatch.stop();
-          _eventController.add(SynthesizerSymbolExhausted(
+          _emit(SynthesizerSymbolExhausted(
             iteration: iteration,
             symbol: symbol,
           ));
@@ -684,7 +698,7 @@ class SynthesizerWorkflow {
             failedSymbol: symbol,
             reason: SynthesisTerminationReason.symbolExhausted,
           );
-          _eventController.add(SynthesizerCompleted(
+          _emit(SynthesizerCompleted(
             iteration: iteration,
             result: result,
           ));
@@ -755,7 +769,7 @@ class SynthesizerWorkflow {
               llmInvocation: llmInvocation,
             ));
 
-        _eventController.add(SynthesizerHookApplied(
+        _emit(SynthesizerHookApplied(
           iteration: iteration,
           symbol: symbol,
           hookName: hookName,
@@ -778,7 +792,7 @@ class SynthesizerWorkflow {
             ? SynthesisTerminationReason.cancelled
             : SynthesisTerminationReason.maxIterations,
       );
-      _eventController.add(SynthesizerCompleted(
+      _emit(SynthesizerCompleted(
         iteration: iteration,
         result: result,
       ));
@@ -967,7 +981,7 @@ class SynthesizerWorkflow {
     required PlatformFacts? platform,
   }) async {
     final modelTag = llmGenerator.client.model;
-    _eventController.add(SynthesizerLlmGenerating(
+    _emit(SynthesizerLlmGenerating(
       iteration: iteration,
       symbol: symbol,
       modelTag: modelTag,
@@ -1011,7 +1025,7 @@ class SynthesizerWorkflow {
       }
     } catch (e) {
       print('[Synthesizer] LLM fallback failed for "$symbol": $e');
-      _eventController.add(SynthesizerLlmFailed(
+      _emit(SynthesizerLlmFailed(
         iteration: iteration,
         symbol: symbol,
         reason: '$e',
@@ -1021,7 +1035,7 @@ class SynthesizerWorkflow {
     final body = buffer.toString().trim();
     if (body.isEmpty) {
       print('[Synthesizer] LLM returned empty body for "$symbol"');
-      _eventController.add(SynthesizerLlmFailed(
+      _emit(SynthesizerLlmFailed(
         iteration: iteration,
         symbol: symbol,
         reason: 'empty response',
@@ -1059,7 +1073,7 @@ class SynthesizerWorkflow {
       // see the scope-handling plan §Per-creation-site policy.
       scope: symbol,
     );
-    _eventController.add(SynthesizerLlmGenerated(
+    _emit(SynthesizerLlmGenerated(
       iteration: iteration,
       symbol: symbol,
       artifactId: artifactId,

@@ -316,6 +316,23 @@ class _IdleView extends ConsumerWidget {
     final controller = ref.read(synthesisControllerProvider);
     final config = emulator.emulationConfig;
 
+    // This view is chosen by `synthesisProgressProvider` being null, and the
+    // catch below nulls it on ANY throw — so a run that failed after the
+    // synthesizer was already going put the Run button back in front of a
+    // live run. Pressing it called `restartEmulation`, which reset Renode
+    // underneath the loop still driving it: iteration 1 over and over, and
+    // "Synthesizer is already running" on every press. Ask the workflow, not
+    // the progress state.
+    final synthesizer =
+        ref.read(emulationOrchestratorProvider).synthesizerWorkflow;
+    if (synthesizer.isRunning) {
+      ref.read(synthesisProgressProvider.notifier).state ??= SynthesisProgress(
+        countdownStart: DateTime.now(),
+        status: 'Synthesis already running — reattached to it.',
+      );
+      return;
+    }
+
     // Memory-map warning when starting mid-firmware without initialized state.
     if ((config.startFrom ?? '').isNotEmpty &&
         (config.memoryMapPath ?? '').isEmpty) {
@@ -407,7 +424,15 @@ class _IdleView extends ConsumerWidget {
       // engine gone) lands here too. Every one of those failed in complete
       // silence, with the Run button still sitting there inviting a retry
       // that would fail the same way.
-      container.read(synthesisProgressProvider.notifier).state = null;
+      // Only drop back to the idle view if nothing is actually running.
+      // Clearing it under a live run is what hid the run and re-offered the
+      // Run button.
+      if (!container
+          .read(emulationOrchestratorProvider)
+          .synthesizerWorkflow
+          .isRunning) {
+        container.read(synthesisProgressProvider.notifier).state = null;
+      }
       if (!context.mounted) return;
       showDialog<void>(
         context: context,

@@ -80,6 +80,9 @@ class PeripheralDiscovery {
     required ArtifactDatabase db,
     required Future<List<String>> Function(List<String>) monitor,
     Set<String> takenNames = const {},
+    /// The project's base platform text. Used to screen out regions the board
+    /// already claims; omitting it only means that screen does not run.
+    String? baseRepl,
     Future<void> Function()? extractDecompilation,
   }) async {
     var rows = await db.decompilationsFor(elfHash);
@@ -126,10 +129,29 @@ class PeripheralDiscovery {
       }
     }
 
-    final regions = extractRegions(sources, mapped: mapped);
+    final allRegions = extractRegions(sources, mapped: mapped);
 
     final response = await monitor([catalogQueryCommand()]);
     final catalog = parseCatalogResponse(response.join('\n'));
+
+    // Addresses the base platform already claims. The ELF's section table is
+    // not enough on its own: it describes what the image fills, not what the
+    // board declares. This firmware loads 6649 bytes at 0x0 while the platform
+    // registers flash as 0x0 + size 0x400000, so an access just past the end
+    // of the image looked unclaimed to the section screen and became a
+    // proposal at 0x1A00 — which Renode then refused with
+    // `E39: ... conflicts with peripheral MappedMemory registered at
+    // <0x00000000, 0x003FFFFF>`, taking the whole platform down.
+    //
+    // Read from the `.repl` rather than from `peripherals` on the Monitor:
+    // discovery runs before any machine exists, and that command answers
+    // `Select active machine first.`
+    final claimed = parseBaseReplRanges(baseRepl ?? '');
+    final regions = [
+      for (final r in allRegions)
+        if (!claimed.any((c) => r.base <= c.end && c.start <= r.base))
+          r,
+    ];
 
     final taken = Set<String>.from(takenNames);
     final proposals = <PeripheralProposal>[];
@@ -147,6 +169,56 @@ class PeripheralDiscovery {
           catalog.where((e) => e.knownSize && e.defaultConstructible).length,
     );
   }
+}
+
+
+/// An address range the base platform already claims on the sysbus.
+typedef RegisteredRange = ({int start, int end});
+
+/// Pulls the claimed address ranges out of a base `.repl`.
+///
+/// An entry gives its base in the `@ sysbus 0x...` clause and, for memories,
+/// its extent in a `size:` attribute on a following indented line:
+///
+/// ```
+/// flash: Memory.MappedMemory @ sysbus 0x00000000
+///     size: 0x400000
+/// ```
+///
+/// Without a `size:` the extent is unknown, and the entry claims only its base
+/// address — enough to stop a proposal landing exactly on top of it, and no
+/// more. An entry with no `@ sysbus <addr>` clause (`Generic_UART`, the CPU)
+/// claims nothing, so it is skipped rather than treated as address 0.
+List<RegisteredRange> parseBaseReplRanges(String repl) {
+  final entry =
+      RegExp(r'^([A-Za-z_][\w.]*)\s*:.*@\s*sysbus\s+0x([0-9A-Fa-f]+)');
+  final size = RegExp(r'^\s+size\s*:\s*0x([0-9A-Fa-f]+)', caseSensitive: false);
+
+  final out = <RegisteredRange>[];
+  int? pendingBase;
+  void flush(int extent) {
+    if (pendingBase == null) return;
+    out.add((start: pendingBase!, end: pendingBase! + extent));
+    pendingBase = null;
+  }
+
+  for (final line in repl.split('\n')) {
+    final m = entry.firstMatch(line);
+    if (m != null) {
+      flush(0);
+      pendingBase = int.parse(m.group(2)!, radix: 16);
+      continue;
+    }
+    final sz = size.firstMatch(line);
+    if (sz != null && pendingBase != null) {
+      flush(int.parse(sz.group(1)!, radix: 16) - 1);
+      continue;
+    }
+    // A blank line or a non-size attribute ends the entry's attribute block
+    // only when the next entry starts; nothing else to do here.
+  }
+  flush(0);
+  return out;
 }
 
 /// Gives a discovered peripheral the endpoint that makes it reachable from

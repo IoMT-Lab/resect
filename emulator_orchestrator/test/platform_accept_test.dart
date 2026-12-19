@@ -5,6 +5,10 @@ import 'package:emulator_orchestrator/orchestrator/comms/comms_config.dart';
 import 'package:emulator_orchestrator/services/platform/endpoint_commands.dart';
 import 'package:emulator_orchestrator/services/platform/peripheral_discovery.dart';
 import 'package:emulator_orchestrator/services/platform/platform_materializer.dart';
+import 'package:emulator_orchestrator/services/platform/mmio_extractor.dart';
+import 'package:emulator_orchestrator/services/platform/peripheral_catalog.dart';
+import 'package:emulator_orchestrator/services/platform/peripheral_matcher.dart';
+import 'package:emulator_orchestrator/services/platform/repl_renderer.dart';
 import 'package:test/test.dart';
 
 const _base = '''
@@ -15,6 +19,8 @@ uart: UART.Generic_UART @ sysbus
 ''';
 
 void main() {
+  _reservedNameTests();
+  _registeredRangeTests();
   group('endpoint ports', _twoUartTests);
 
   test('accept -> store -> materialize carries the peripheral to boot', () {
@@ -204,5 +210,97 @@ void _twoUartTests() {
       configs: defaultsFor(const {CommsClass.uart}),
     );
     expect((out.single.endpoint! as SocketBridgeEndpoint).port, 9999);
+  });
+}
+
+void _reservedNameTests() {
+  group('reserved .repl names', () {
+    test('discovery never proposes a name the grammar reserves', () {
+      // `reset_handler` + `reset_vector` share the prefix `reset_`, which the
+      // namer cuts back to `reset` — a keyword. Renode answers
+      // `Error E00: Syntax error, Unexpected reset.; expected entry` and
+      // rejects the whole platform, so every run died before loading.
+      final proposal = proposeFor(
+        const MmioRegion(base: 0x1A00, accesses: [
+          MmioAccess(address: 0x1A00, symbol: 'reset_handler', isWrite: false),
+          MmioAccess(address: 0x1A04, symbol: 'reset_vector', isWrite: true),
+        ]),
+        const <CatalogEntry>[],
+      );
+      expect(replReservedNames.contains(proposal.peripheral.name), isFalse,
+          reason: 'got "${proposal.peripheral.name}"');
+    });
+
+    test('rendering a reserved name is refused rather than emitted', () {
+      expect(
+        () => renderRepl(
+          baseRepl: 'cpu: CPU.CortexM @ sysbus\n',
+          platform: const PlatformSpec(peripherals: [
+            PeripheralInstance(
+              name: 'reset',
+              type: 'Miscellaneous.OpenTitan_VerilatorSwTestStatus',
+              attachment: PeripheralAttachment(addresses: [0x1A00]),
+            ),
+          ]),
+        ),
+        throwsArgumentError,
+      );
+    });
+  });
+}
+
+void _registeredRangeTests() {
+  group('ranges the base platform already claims', () {
+    // Verbatim from the DispensingCabinet board's mps2-an385 .repl.
+    const base = '''
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    systickFrequency: 64000000
+    IRQ -> cpu@0
+
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m3"
+
+flash: Memory.MappedMemory @ sysbus 0x00000000
+    size: 0x400000
+
+sram: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x400000
+
+uart: UART.Generic_UART @ sysbus
+''';
+
+    test('reads each addressed entry and skips the addressless ones', () {
+      final ranges = parseBaseReplRanges(base);
+      // nvic, flash, sram. `cpu` and `uart` have no address clause.
+      expect(ranges, hasLength(3));
+    });
+
+    test('a size attribute sets the extent', () {
+      final flash = parseBaseReplRanges(base)
+          .firstWhere((r) => r.start == 0x0);
+      expect(flash.end, 0x3FFFFF);
+    });
+
+    test('0x1A00 is inside flash, which is why Renode refused it', () {
+      final ranges = parseBaseReplRanges(base);
+      expect(ranges.any((r) => r.start <= 0x1A00 && 0x1A00 <= r.end), isTrue);
+    });
+
+    test('a real peripheral address is not claimed', () {
+      final ranges = parseBaseReplRanges(base);
+      expect(ranges.any((r) => r.start <= 0x40004000 && 0x40004000 <= r.end),
+          isFalse);
+    });
+
+    test('an entry with no size claims only its own base address', () {
+      final ranges = parseBaseReplRanges('nvic: X @ sysbus 0xE000E000\n');
+      expect(ranges.single.start, 0xE000E000);
+      expect(ranges.single.end, 0xE000E000);
+    });
+
+    test('a platform with no addressed entries claims nothing', () {
+      expect(parseBaseReplRanges('uart: UART.Generic_UART @ sysbus\n'),
+          isEmpty);
+    });
   });
 }

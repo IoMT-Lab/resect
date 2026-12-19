@@ -185,6 +185,45 @@ void main() {
       expect(lines.last.text, contains('$dead'));
     });
 
+    test('keeps retrying an endpoint that was not up yet', () async {
+      // The symptom this covers: the socket terminal is created by the run's
+      // init commands and destroyed by every synthesizer reset, so an attach
+      // made a moment too early fails. Re-attachment used to be driven only
+      // by link-change events — and after a failed attach nothing changes, so
+      // no event ever came. The pane stayed empty for the whole run with
+      // Renode listening the entire time.
+      final late = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = late.port;
+      await late.close(); // nothing is listening on `port` yet
+
+      open([_uart('uart0', port)]);
+      final controller = container.read(uartTerminalControllerProvider);
+      await controller.start();
+      expect(links.isAttached('uart0'), isFalse,
+          reason: 'nothing is listening yet, so the first attach must fail');
+
+      // The run's init commands open it, a beat later.
+      final opened = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+      final here = <Socket>[];
+      final loop = opened.listen(here.add);
+
+      // Give the retry timer a few ticks.
+      final deadline = DateTime.now().add(const Duration(seconds: 12));
+      while (!links.isAttached('uart0') && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+
+      expect(links.isAttached('uart0'), isTrue,
+          reason: 'the endpoint came up; the terminal must find it');
+
+      await controller.stop();
+      await loop.cancel();
+      for (final c in here) {
+        c.destroy();
+      }
+      await opened.close();
+    }, timeout: const Timeout(Duration(seconds: 30)));
+
     test('does nothing when the preference is off', () async {
       final off = ProviderContainer(overrides: [
         commsLinkServiceProvider.overrideWithValue(links),
