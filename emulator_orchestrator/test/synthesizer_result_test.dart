@@ -55,4 +55,21 @@ void main() {
     expect(label, 'Failed');
     expect(label.contains('null'), isFalse);
   });
+
+  test('a halt nobody resumed reads as its own outcome, not a failure at a '
+      'symbol', () {
+    // The run ends because the firmware stopped for something that is not an
+    // unhandled access and nothing resumed it. There is no symbol to blame,
+    // and it is not a cancellation — nobody asked for it.
+    final label = result(reason: SynthesisTerminationReason.pausedNotResumed)
+        .failureLabel;
+    expect(label, 'Stopped — the firmware halted and nothing resumed it');
+    expect(label.contains('null'), isFalse);
+    expect(label, isNot(contains('Cancelled')));
+  });
+
+  test('the new reason survives a name round trip', () {
+    expect(terminationReasonFromName('pausedNotResumed'),
+        SynthesisTerminationReason.pausedNotResumed);
+  });
 }

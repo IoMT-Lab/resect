@@ -43,6 +43,27 @@ String createServerSocketTerminal(int port, String terminalName,
 String connectorConnect(String device, String terminal) =>
     'connector Connect $device $terminal';
 
+/// Whether [command] is endpoint wiring produced by this file.
+///
+/// Endpoint wiring is host-side plumbing: it opens a socket so a person or a
+/// device model can reach a peripheral. The firmware drives the peripheral
+/// through its registers either way, so a failure here costs the terminal,
+/// not the run — exactly as a failure to *attach* to the socket already does
+/// (`startCommsSession` catches `LinkUnavailableException` and continues).
+///
+/// Before this existed, a port Renode could not bind took the whole run down
+/// at boot. That mattered because the ports are chosen by Resect and, since
+/// the Comms panel started moving them, by the user.
+///
+/// The predicate lives beside the generators deliberately: if a third kind of
+/// endpoint command is added above, this is the function that has to learn
+/// about it, and it is three lines away.
+bool isEndpointCommand(String command) {
+  final c = command.trimLeft();
+  return c.startsWith('emulation CreateServerSocketTerminal ') ||
+      c.startsWith('connector Connect ');
+}
+
 /// Setup commands for every peripheral that declares one, in declaration
 /// order. Feed the result through the existing `initCommands` path.
 ///

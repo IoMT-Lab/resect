@@ -25,7 +25,16 @@ abstract class EmulationController {
   /// this is how a project's derived platform (base + its own peripherals)
   /// reaches the engine. The file at [baseImage] is only ever read, never
   /// written: one `.repl` is routinely shared by several projects.
-  Future<void> load(String baseImage, String elfPath, {String? replContent});
+  /// [endpointCommands] wire the platform's socket terminals. They belong
+  /// here rather than with the run's [start] commands because opening a
+  /// socket on a peripheral is machine setup, not execution: the CPU does not
+  /// have to be running. Issuing them at start meant nothing could connect to
+  /// a peripheral until the firmware had been started once, which is why the
+  /// UI booted twice and the CLI stalled for its whole retry budget.
+  ///
+  /// A failure here costs that peripheral its terminal, not the run.
+  Future<void> load(String baseImage, String elfPath,
+      {String? replContent, List<String> endpointCommands = const []});
 
   /// Apply a memory map snapshot.
   Future<void> loadMemoryMap(String memoryMapPath);

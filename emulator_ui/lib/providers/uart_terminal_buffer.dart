@@ -82,6 +82,14 @@ class UartTerminalBuffer extends ChangeNotifier {
     _port?.writeString('$text\r\n');
   }
 
+  /// Write a line from Resect itself, distinct from anything either end said.
+  ///
+  /// Used to report that a peripheral has no reachable terminal. That failure
+  /// is survivable — the firmware drives its peripheral either way and the run
+  /// continues — but it is invisible otherwise: the pane simply stays empty,
+  /// which looks identical to firmware that has not printed yet.
+  void notice(String text) => _append(TerminalLine(text, notice: true));
+
   void clear() {
     _lines.clear();
     _partial.clear();

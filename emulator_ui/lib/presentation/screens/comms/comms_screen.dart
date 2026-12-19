@@ -452,26 +452,10 @@ class _PythonInterfacePane extends ConsumerWidget {
           const SizedBox(height: 24),
           _ConfigField(
             label: 'TCP port',
-            child: SizedBox(
-              width: 100,
-              child: TextFormField(
-                key: ValueKey('port-$selected'),
-                initialValue: config.port.toString(),
-                keyboardType: TextInputType.number,
-                style: const TextStyle(
-                    color: AppTheme.textPrimary, fontSize: 12),
-                decoration: const InputDecoration(
-                  isDense: true,
-                  contentPadding:
-                      EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  border: OutlineInputBorder(),
-                ),
-                onChanged: (v) {
-                  final port = int.tryParse(v);
-                  if (port == null) return;
-                  _updateConfig(ref, selected, config.copyWith(port: port));
-                },
-              ),
+            child: _PortField(
+              key: ValueKey('port-$selected'),
+              protocol: selected,
+              config: config,
             ),
           ),
           const SizedBox(height: 16),
@@ -494,6 +478,14 @@ class _PythonInterfacePane extends ConsumerWidget {
               ),
             ),
           ),
+          if (config.handler == CommsDeviceHandlerKind.scripted) ...[
+            const SizedBox(height: 16),
+            _RepliesEditor(
+              key: ValueKey('replies-$selected'),
+              protocol: selected,
+              config: config,
+            ),
+          ],
           const SizedBox(height: 24),
           Row(
             children: [
@@ -868,6 +860,217 @@ class _WiringPanel extends StatelessWidget {
       );
 }
 
+/// What a scripted device answers, one `request => reply` rule per line.
+///
+/// Selecting "Scripted replies" used to do nothing at all: the handler was
+/// built with an empty table, so it answered nothing and behaved exactly like
+/// Silent, while the wiring panel said a scripted device was on the far end.
+/// There was nowhere to put a table. This is that somewhere.
+///
+/// Matching is on the whole trimmed line, which is what `ScriptedDeviceHandler`
+/// does — no wildcards. Committed when editing finishes, like the port.
+class _RepliesEditor extends ConsumerStatefulWidget {
+  final CommsClass protocol;
+  final CommsProtocolConfig config;
+
+  const _RepliesEditor({
+    required this.protocol,
+    required this.config,
+    super.key,
+  });
+
+  @override
+  ConsumerState<_RepliesEditor> createState() => _RepliesEditorState();
+}
+
+class _RepliesEditorState extends ConsumerState<_RepliesEditor> {
+  late final _controller =
+      TextEditingController(text: _format(widget.config.replies));
+  late final _focus = FocusNode()..addListener(_onFocusChange);
+  String? _error;
+
+  static String _format(Map<String, String> replies) =>
+      [for (final e in replies.entries) '${e.key} => ${e.value}'].join('\n');
+
+  @override
+  void dispose() {
+    _focus
+      ..removeListener(_onFocusChange)
+      ..dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onFocusChange() {
+    if (!_focus.hasFocus) _commit();
+  }
+
+  /// Parses the rules, reporting the first bad line rather than dropping it.
+  ///
+  /// Silently ignoring a malformed rule is the failure this whole fix is
+  /// about: a device that looks configured and answers nothing.
+  void _commit() {
+    final parsed = <String, String>{};
+    var lineNo = 0;
+    for (final raw in _controller.text.split('\n')) {
+      lineNo++;
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      final sep = line.indexOf('=>');
+      if (sep < 0) {
+        setState(() => _error =
+            'Line $lineNo: expected "request => reply", found "$line".');
+        return;
+      }
+      final request = line.substring(0, sep).trim();
+      if (request.isEmpty) {
+        setState(() => _error = 'Line $lineNo: the request is empty.');
+        return;
+      }
+      parsed[request] = line.substring(sep + 2).trim();
+    }
+    setState(() => _error = null);
+    if (_sameTable(parsed, widget.config.replies)) return;
+    _updateConfig(
+        ref, widget.protocol, widget.config.copyWith(replies: parsed));
+  }
+
+  static bool _sameTable(Map<String, String> a, Map<String, String> b) {
+    if (a.length != b.length) return false;
+    for (final e in a.entries) {
+      if (b[e.key] != e.value) return false;
+    }
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Replies',
+            style: TextStyle(color: AppTheme.textMuted, fontSize: 12),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'One rule per line: the whole line the firmware sends, then '
+            '"=>", then what to answer.',
+            style: TextStyle(
+                color: AppTheme.textMuted, fontSize: 11, height: 1.4),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: AppTheme.bgCanvas,
+              border: Border.all(
+                  color: _error == null ? AppTheme.border : Colors.redAccent),
+            ),
+            height: 120,
+            child: TextField(
+              controller: _controller,
+              focusNode: _focus,
+              maxLines: null,
+              expands: true,
+              textAlignVertical: TextAlignVertical.top,
+              style: const TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 12,
+                fontFamily: 'monospace',
+                height: 1.4,
+              ),
+              decoration: const InputDecoration(
+                border: InputBorder.none,
+                contentPadding: EdgeInsets.all(10),
+                isCollapsed: true,
+                hintText: 'PING => PONG',
+                hintStyle:
+                    TextStyle(color: AppTheme.textDisabled, fontSize: 12),
+              ),
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              _error!,
+              style: const TextStyle(color: Colors.redAccent, fontSize: 11),
+            ),
+          ],
+        ],
+      );
+}
+
+/// The TCP port the protocol's peripherals listen on.
+///
+/// Stateful because the value is committed when editing finishes, not on
+/// every keystroke: typing `1300` over `1236` would otherwise move every
+/// peripheral four times, once per digit, and two of those intermediate
+/// numbers could collide with a port another protocol holds.
+///
+/// Committing also *moves* the peripherals (see [_applyPort]). Before, this
+/// setting only seeded the port a peripheral was given when it was first
+/// discovered; editing it afterwards changed nothing while the panel went on
+/// displaying the edited number.
+class _PortField extends ConsumerStatefulWidget {
+  final CommsClass protocol;
+  final CommsProtocolConfig config;
+
+  const _PortField({
+    required this.protocol,
+    required this.config,
+    super.key,
+  });
+
+  @override
+  ConsumerState<_PortField> createState() => _PortFieldState();
+}
+
+class _PortFieldState extends ConsumerState<_PortField> {
+  late final _controller =
+      TextEditingController(text: widget.config.port.toString());
+  late final _focus = FocusNode()..addListener(_onFocusChange);
+
+  @override
+  void dispose() {
+    _focus
+      ..removeListener(_onFocusChange)
+      ..dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onFocusChange() {
+    if (!_focus.hasFocus) _commit();
+  }
+
+  void _commit() {
+    final port = int.tryParse(_controller.text.trim());
+    if (port == null || port < 1 || port > 65535) {
+      // Put the last good value back rather than leaving nonsense on screen.
+      _controller.text = widget.config.port.toString();
+      return;
+    }
+    if (port == widget.config.port) return;
+    _applyPort(ref, widget.protocol, port);
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: 100,
+        child: TextField(
+          controller: _controller,
+          focusNode: _focus,
+          keyboardType: TextInputType.number,
+          style: const TextStyle(color: AppTheme.textPrimary, fontSize: 12),
+          decoration: const InputDecoration(
+            isDense: true,
+            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (_) => _commit(),
+        ),
+      );
+}
+
 class _ConfigField extends StatelessWidget {
   final String label;
   final Widget child;
@@ -949,6 +1152,35 @@ void _updateConfig(
   if (emulator == null) return;
   ref.read(currentEmulatorProvider.notifier).state =
       emulator.copyWith(commsConfigs: updated);
+  ref.read(emulatorDirtyProvider.notifier).state = true;
+}
+
+/// Stores the new port **and** moves this protocol's peripherals onto it.
+///
+/// The setting alone used to be the whole of it, which made it a number that
+/// described nothing: it seeded the port a peripheral was given the first time
+/// discovery proposed it, and after that the peripheral owned its port and
+/// editing the box moved nothing.
+///
+/// The rendered `.repl` is deliberately not regenerated. Ports are not in it —
+/// they reach Renode as Monitor commands derived from the platform at boot —
+/// so moving one is a change to the peripheral list and nothing else. That
+/// also keeps this path clear of the base-`.repl` read that
+/// `PeripheralDiscoveryController.accept` needs.
+void _applyPort(WidgetRef ref, CommsClass cls, int port) {
+  final emulator = ref.read(currentEmulatorProvider);
+  if (emulator == null) return;
+
+  final current = ref.read(commsProtocolConfigProvider);
+  final updated = Map<CommsClass, CommsProtocolConfig>.from(current);
+  final config = updated[cls] ?? CommsProtocolConfig(port: defaultPort(cls));
+  updated[cls] = config.copyWith(port: port);
+  ref.read(commsProtocolConfigProvider.notifier).state = updated;
+
+  ref.read(currentEmulatorProvider.notifier).state = emulator.copyWith(
+    commsConfigs: updated,
+    platform: rebaseEndpointPorts(emulator.platform, cls, port),
+  );
   ref.read(emulatorDirtyProvider.notifier).state = true;
 }
 

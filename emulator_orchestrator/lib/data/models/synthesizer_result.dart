@@ -128,6 +128,8 @@ class SynthesizerResult {
         SynthesisTerminationReason.maxIterations =>
           'Stopped — iteration cap reached ($totalIterations iterations)',
         SynthesisTerminationReason.cancelled => 'Cancelled',
+        SynthesisTerminationReason.pausedNotResumed =>
+          'Stopped — the firmware halted and nothing resumed it',
         _ => failedSymbol != null ? 'Failed at $failedSymbol' : 'Failed',
       };
 

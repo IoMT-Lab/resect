@@ -171,9 +171,11 @@ Future<void> main(List<String> args) async {
         'endpoint commands derived: ${boot.endpointCommands.join(' | ')}');
 
     await orchestrator.emulationController
-        .load(replPath, elfPath, replContent: boot.replText);
+        .load(replPath, elfPath,
+            replContent: boot.replText,
+            endpointCommands: boot.endpointCommands);
     await orchestrator.emulationController
-        .start(initCommands: boot.endpointCommands);
+        .start();
     _check(true, 'emulation started');
 
     stdout.writeln('== 6. attach and talk ==');

@@ -400,7 +400,13 @@ class _IdleView extends ConsumerWidget {
       // whether the widget is still mounted by the time we land here.
       // ignore: avoid_print
       print('[Synthesis] launch failed: $e\n$st');
-      if (container.read(synthesisProgressProvider) == null) return;
+      // Always tell the user. This used to return early when progress was
+      // null, on the reasoning that no progress meant no run to report — but
+      // the Run mode never sets progress at all, and a synthesis that throws
+      // before setting it (firmware not processed, discovery failing, the
+      // engine gone) lands here too. Every one of those failed in complete
+      // silence, with the Run button still sitting there inviting a retry
+      // that would fail the same way.
       container.read(synthesisProgressProvider.notifier).state = null;
       if (!context.mounted) return;
       showDialog<void>(

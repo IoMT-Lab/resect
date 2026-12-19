@@ -396,7 +396,9 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
       stderr.writeln('[platform] ${d.detail}');
     }
     await orchestrator.emulationController
-        .load(replPath, elfPath, replContent: derivedPlatform.replText);
+        .load(replPath, elfPath,
+            replContent: derivedPlatform.replText,
+            endpointCommands: derivedPlatform.endpointCommands);
 
     orchestrator.synthesizerWorkflow.events.listen((event) {
       stderr.writeln('[synthesizer] ${event.runtimeType} '
@@ -519,7 +521,7 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
       elfPath: elfPath,
       baseImagePath: replPath,
       replContent: derivedPlatform.replText,
-      initCommands: derivedPlatform.endpointCommands,
+      endpointCommands: derivedPlatform.endpointCommands,
       elfHash: elfHash,
       startFrom: startFrom,
       endAt: endAt,
@@ -921,12 +923,14 @@ Future<void> _runAutotune(Map<String, String> flags) async {
           stderr.writeln('[platform] ${d.detail}');
         }
         await orchestrator.emulationController
-            .load(replPath, elfPath, replContent: derivedPlatform.replText);
+            .load(replPath, elfPath,
+                replContent: derivedPlatform.replText,
+                endpointCommands: derivedPlatform.endpointCommands);
         final result = await orchestrator.runSynthesizer(
           elfPath: elfPath,
           baseImagePath: replPath,
           replContent: derivedPlatform.replText,
-          initCommands: derivedPlatform.endpointCommands,
+          endpointCommands: derivedPlatform.endpointCommands,
           elfHash: elfHash,
           startFrom: startFrom,
           endAt: endAt,

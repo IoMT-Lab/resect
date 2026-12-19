@@ -74,17 +74,27 @@ class DartEngine {
   }
 
   /// Tear down the client and process. Idempotent.
+  ///
+  /// Every step is best-effort and `_client` is nulled in a `finally`. The
+  /// cancels used to sit outside any try: one of them throwing left `_client`
+  /// non-null, so [isRunning] stayed true, `EngineLifecycle.start()` kept
+  /// no-opping on its `if (isRunning) return`, and every later operation went
+  /// to a disposed client — for the lifetime of the process, with no way back.
   Future<void> stopProcess() async {
-    await _stateSub?.cancel();
-    await _fcSub?.cancel();
-    await _uaSub?.cancel();
-    _stateSub = null;
-    _fcSub = null;
-    _uaSub = null;
-
     try {
-      await _client?.dispose();
-    } catch (_) {}
-    _client = null;
+      for (final sub in [_stateSub, _fcSub, _uaSub]) {
+        try {
+          await sub?.cancel();
+        } catch (_) {}
+      }
+      try {
+        await _client?.dispose();
+      } catch (_) {}
+    } finally {
+      _stateSub = null;
+      _fcSub = null;
+      _uaSub = null;
+      _client = null;
+    }
   }
 }

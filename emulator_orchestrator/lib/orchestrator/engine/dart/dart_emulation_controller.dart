@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:renode/renode.dart';
 
+import '../../../services/platform/endpoint_commands.dart';
 import '../emulation_controller.dart';
 import '../paused_event.dart';
 import 'dart_engine.dart';
@@ -70,7 +71,16 @@ class DartEmulationController implements EmulationController {
   @override
   Future<bool> connect() async {
     if (_engine.client == null) return false;
-    if (!_connected) {
+    // `isConnected`, not the raw flag: after the engine is stopped and
+    // relaunched the flag is still set, and branching on it skipped the
+    // resubscribe and the status emission entirely.
+    if (!isConnected) {
+      // Drop any left from a previous engine before resubscribing. They are
+      // attached to DartEngine's long-lived re-emitters, so they would not
+      // break anything — they would just quietly deliver every event twice.
+      _stateSub?.cancel();
+      _fcSub?.cancel();
+      _uaSub?.cancel();
       _stateSub = _engine.onStateChanged.listen(_onState);
       _fcSub = _engine.onFunctionCalled.listen(_onFunctionCall);
       _uaSub = _engine.onUnhandledAccess.listen(_onUnhandled);
@@ -82,7 +92,9 @@ class DartEmulationController implements EmulationController {
 
   @override
   void disconnect() {
-    if (!_connected) return;
+    // Unconditional: the early return on the raw flag meant a controller
+    // whose engine had gone away could keep subscriptions it would never
+    // drop. Cancelling a null or already-cancelled subscription is a no-op.
     _stateSub?.cancel();
     _fcSub?.cancel();
     _uaSub?.cancel();
@@ -94,14 +106,26 @@ class DartEmulationController implements EmulationController {
   }
 
   @override
-  bool get isConnected => _connected;
+  /// Connected *and* there is still an engine behind it.
+  ///
+  /// `_connected` alone is a flag this class sets when [connect] succeeds, and
+  /// nothing clears it when the engine goes away: `EngineLifecycle.stop()`
+  /// disposes the client without telling the controller. The workflow calls
+  /// that in its catch block whenever a start fails partway through.
+  ///
+  /// So after one failed run the controller went on reporting `true`, every
+  /// later run took `restart()`'s already-connected path, and the first touch
+  /// of the client threw `Engine not started` — for the rest of the session.
+  /// Checking the engine makes `restart()` fall back to `start()`, which
+  /// relaunches and reconnects.
+  bool get isConnected => _connected && _engine.client != null;
 
   @override
   Stream<bool> get connectionStatus => _connectionController.stream;
 
   @override
   Future<void> load(String baseImage, String elfPath,
-      {String? replContent}) async {
+      {String? replContent, List<String> endpointCommands = const []}) async {
     // A derived platform, when the project has one, is uploaded in place of
     // the base file's bytes. The base file itself is never written.
     final repl = replContent != null
@@ -113,6 +137,25 @@ class DartEmulationController implements EmulationController {
     // Enable function-name logging so function-call events populate lastSymbol
     // (the paused-event symbol) and feed the trace source.
     await _client.enableTracing();
+    await _issueEndpointCommands(endpointCommands);
+  }
+
+  /// Open the platform's socket terminals and connect them to their
+  /// peripherals. Best-effort per command: the firmware drives its peripheral
+  /// through registers whether or not anything is listening, so a socket that
+  /// cannot be opened costs that terminal and not the run.
+  Future<void> _issueEndpointCommands(List<String> commands) async {
+    for (final command in commands) {
+      try {
+        await _client.call(command);
+      } catch (e) {
+        stderr.writeln(
+          '[emulation] endpoint wiring skipped — the run continues without '
+          'it, and this peripheral has no socket a host device or terminal '
+          'can reach.\n${EmulationInitCommandException(command, '$e')}',
+        );
+      }
+    }
   }
 
   @override
@@ -139,13 +182,13 @@ class DartEmulationController implements EmulationController {
     }
 
     if (initCommands != null && initCommands.isNotEmpty) {
-      // One at a time, so a failure names the command that failed.
+      // The project's own init commands. Endpoint wiring is not here any
+      // more — it is issued by [load], because a socket terminal is machine
+      // setup rather than part of starting execution. These are the user's,
+      // so a failure is a real failure and stops the run.
       //
-      // These arrive in dependent pairs — create a socket terminal, then
-      // connect a peripheral to it — and sent as a batch the first failure
-      // surfaced as the *second* command's error. A terminal that could not
-      // be created was reported as "connector Connect ...: Parameters did not
-      // match the signature", which reads as a problem with the peripheral.
+      // One at a time, so a failure names the command that failed. Sent as a
+      // batch, the first failure surfaced as the *second* command's error.
       for (final command in initCommands) {
         try {
           await _client.call(command);
@@ -164,8 +207,13 @@ class DartEmulationController implements EmulationController {
 
   @override
   Future<void> pause() async {
-    _pendingPause = true;
+    // Latch it only once the engine has accepted the pause. Setting it first
+    // meant a pause that threw — unreachable engine, dead socket — left the
+    // flag set, and the next *unhandled access* was then reported as a user
+    // pause. The synthesizer treats those differently: a non-unhandled pause
+    // sends it into a wait for a resume that nobody is going to send.
     await _client.pause();
+    _pendingPause = true;
   }
 
   @override

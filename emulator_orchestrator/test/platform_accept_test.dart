@@ -113,6 +113,75 @@ void _twoUartTests() {
         isNot((first.single.endpoint! as SocketBridgeEndpoint).port));
   });
 
+  test('rebasing moves every UART, keeping them distinct', () {
+    // The configured port used to be a seed consumed once at discovery, so
+    // editing it afterwards moved nothing while the panel showed the new
+    // number.
+    final platform = PlatformSpec(
+      peripherals: withEndpoints(
+        [uart('uart0'), uart('uart1')],
+        configs: defaultsFor(const {CommsClass.uart}),
+      ),
+    );
+
+    final moved = rebaseEndpointPorts(platform, CommsClass.uart, 1300);
+    final ports = [
+      for (final p in moved.peripherals)
+        (p.endpoint! as SocketBridgeEndpoint).port,
+    ];
+    expect(ports, [1300, 1301]);
+    expect(() => deriveEndpointCommands(moved), returnsNormally);
+  });
+
+  test('rebasing steps over a port another protocol holds', () {
+    const i2c = PeripheralInstance(
+      name: 'i2c0',
+      type: 'I2C.STM32F7_I2C',
+      attachment: PeripheralAttachment(addresses: [0x40005400]),
+      endpoint: SocketBridgeEndpoint(port: 1300, bridgeName: 'i2c0_term'),
+    );
+    final platform = PlatformSpec(peripherals: [
+      i2c,
+      ...withEndpoints(
+        [uart('uart0')],
+        configs: defaultsFor(const {CommsClass.uart}),
+      ),
+    ]);
+
+    final moved = rebaseEndpointPorts(platform, CommsClass.uart, 1300);
+    expect((moved.peripherals.first.endpoint! as SocketBridgeEndpoint).port,
+        1300,
+        reason: 'the I2C peripheral is not this protocol and must not move');
+    expect((moved.peripherals.last.endpoint! as SocketBridgeEndpoint).port,
+        1301);
+  });
+
+  test('rebasing keeps the bridge name, so the wiring still resolves', () {
+    final platform = PlatformSpec(
+      peripherals: withEndpoints(
+        [uart('uart0')],
+        configs: defaultsFor(const {CommsClass.uart}),
+      ),
+    );
+    final before = platform.peripherals.single.endpoint! as SocketBridgeEndpoint;
+    final after = rebaseEndpointPorts(platform, CommsClass.uart, 1400)
+        .peripherals
+        .single
+        .endpoint! as SocketBridgeEndpoint;
+    expect(after.bridgeName, before.bridgeName);
+    expect(after.port, 1400);
+  });
+
+  test('rebasing a protocol with no peripherals changes nothing', () {
+    final platform = PlatformSpec(
+      peripherals: withEndpoints(
+        [uart('uart0')],
+        configs: defaultsFor(const {CommsClass.uart}),
+      ),
+    );
+    expect(rebaseEndpointPorts(platform, CommsClass.i2c, 1300), platform);
+  });
+
   test('two UARTs render without the duplicate-port refusal', () {
     final out = withEndpoints(
       [uart('uart0'), uart('uart1')],

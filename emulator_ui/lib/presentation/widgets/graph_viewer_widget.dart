@@ -1675,13 +1675,31 @@ class _GraphViewerWidgetState extends ConsumerState<GraphViewerWidget> with Tick
       );
     }
 
-    // When running or paused, show PAUSE/RESET
+    // Running: PAUSE, with RESET beside it.
+    //
+    // RESET used to render only for `paused`, which left no way out of this
+    // view whenever the state was stuck at `running` — a failed restart, an
+    // engine that went away — because PAUSE was then the only control and it
+    // throws without an engine. RESET is the one control that has to be
+    // reachable when things are already wrong.
     if (emulationState == EmulationState.running) {
-      return _buildActionButton(
-        icon: Icons.pause,
-        label: 'PAUSE',
-        color: Colors.orange,
-        onPressed: () => ref.read(synthesisControllerProvider).pause(),
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildActionButton(
+            icon: Icons.pause,
+            label: 'PAUSE',
+            color: Colors.orange,
+            onPressed: () => ref.read(synthesisControllerProvider).pause(),
+          ),
+          const SizedBox(width: 8),
+          _buildActionButton(
+            icon: Icons.refresh,
+            label: 'RESET',
+            color: Colors.red,
+            onPressed: () => ref.read(synthesisControllerProvider).reset(),
+          ),
+        ],
       );
     }
     if (emulationState == EmulationState.paused) {

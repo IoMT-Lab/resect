@@ -87,6 +87,29 @@ void main() {
       expect(commsConfigsFromJson(commsConfigsToJson(configs)), configs);
     });
 
+    test('a scripted reply table survives a round trip through JSON', () {
+      const configs = {
+        CommsClass.uart: CommsProtocolConfig(
+          port: 12345,
+          handler: CommsDeviceHandlerKind.scripted,
+          attached: true,
+          replies: {'PING': 'PONG', 'AT': 'OK'},
+        ),
+      };
+      expect(commsConfigsFromJson(commsConfigsToJson(configs)), configs);
+    });
+
+    test('config equality is structural over the reply table', () {
+      // Riverpod suppresses a rebuild when the new state equals the old, so an
+      // identity comparison here would make an unchanged table look edited
+      // after every reload.
+      const a = CommsProtocolConfig(port: 1, replies: {'X': 'Y'});
+      const b = CommsProtocolConfig(port: 1, replies: {'X': 'Y'});
+      expect(a, b);
+      expect(a.hashCode, b.hashCode);
+      expect(a, isNot(const CommsProtocolConfig(port: 1, replies: {'X': 'Z'})));
+    });
+
     test('an unknown handler reads back as silent rather than throwing', () {
       final c = CommsProtocolConfig.fromJson(
           const {'port': 7, 'handler': 'telepathy', 'attached': true});
@@ -233,6 +256,45 @@ void main() {
     test('scripted ignores lines it has no answer for', () async {
       final h = ScriptedDeviceHandler({'PING': 'PONG'});
       expect(await h.onBytes(Uint8List.fromList('NOPE\n'.codeUnits)), isEmpty);
+    });
+
+    test('deviceHandlerFor builds a scripted device that actually answers',
+        () async {
+      // The whole point of the fix: `scripted` used to be built with an empty
+      // table, so it answered nothing and was indistinguishable from silent
+      // while the UI claimed a scripted device was attached.
+      final h = deviceHandlerFor(const CommsProtocolConfig(
+        port: 1,
+        handler: CommsDeviceHandlerKind.scripted,
+        replies: {'PING': 'PONG'},
+      ));
+      final reply = await h.onBytes(Uint8List.fromList('PING\n'.codeUnits));
+      expect(String.fromCharCodes(reply), 'PONG\r\n');
+    });
+
+    test('deviceHandlerFor returns a fresh instance per call', () {
+      // ScriptedDeviceHandler buffers partial lines, so two links sharing one
+      // would interleave each other's half-sent commands.
+      const config = CommsProtocolConfig(
+        port: 1,
+        handler: CommsDeviceHandlerKind.scripted,
+        replies: {'PING': 'PONG'},
+      );
+      expect(identical(deviceHandlerFor(config), deviceHandlerFor(config)),
+          isFalse);
+    });
+
+    test('deviceHandlerFor still honours silent and echo', () async {
+      expect(
+          await deviceHandlerFor(const CommsProtocolConfig(port: 1))
+              .onBytes(Uint8List.fromList([1, 2])),
+          isEmpty);
+      expect(
+          await deviceHandlerFor(const CommsProtocolConfig(
+            port: 1,
+            handler: CommsDeviceHandlerKind.echo,
+          )).onBytes(Uint8List.fromList([1, 2])),
+          [1, 2]);
     });
   });
 }

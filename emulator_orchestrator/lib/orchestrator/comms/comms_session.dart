@@ -34,13 +34,23 @@ CommsClass? protocolOfType(String replType) {
   };
 }
 
-DeviceHandler _handlerFor(CommsDeviceHandlerKind kind) => switch (kind) {
+/// Builds the host-side device a [config] asks for.
+///
+/// Takes the whole config rather than just the kind so a scripted device gets
+/// its reply table. It used to take the kind alone, which meant `scripted`
+/// could only ever be built with an empty table — a device that answers
+/// nothing, i.e. indistinguishable from silent, while the UI said otherwise.
+///
+/// Public because the UART terminal rebuilds the same device after a Renode
+/// reset drops the link, and it has to produce the one the user configured.
+///
+/// Returns a fresh instance per call: [ScriptedDeviceHandler] buffers partial
+/// lines, so two links must not share one.
+DeviceHandler deviceHandlerFor(CommsProtocolConfig config) =>
+    switch (config.handler) {
       CommsDeviceHandlerKind.silent => const SilentDeviceHandler(),
       CommsDeviceHandlerKind.echo => const EchoDeviceHandler(),
-      // A scripted handler with no script says nothing; the table comes from
-      // the peripheral-interaction UI, which passes its own handler through
-      // [handlerFor] rather than relying on this fallback.
-      CommsDeviceHandlerKind.scripted => ScriptedDeviceHandler(const {}),
+      CommsDeviceHandlerKind.scripted => ScriptedDeviceHandler(config.replies),
     };
 
 /// The comms stanza every run shares — CLI `synthesize`/`autotune` and the
@@ -81,7 +91,7 @@ Future<CommsSessionResult> startCommsSession({
     final config = configs[protocol];
     if (config == null || !config.attached) continue;
 
-    final handler = handlerFor?.call(protocol) ?? _handlerFor(config.handler);
+    final handler = handlerFor?.call(protocol) ?? deviceHandlerFor(config);
     try {
       await links.attach(
         peripheral: p.name,

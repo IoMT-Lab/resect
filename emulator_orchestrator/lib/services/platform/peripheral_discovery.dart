@@ -208,6 +208,63 @@ List<PeripheralInstance> withEndpoints(
   return out;
 }
 
+/// Moves [protocol]'s peripherals onto ports starting at [base].
+///
+/// The configured port used to be a seed consumed once, when a peripheral was
+/// first accepted; after that the peripheral owned its port and editing the
+/// setting moved nothing, while the panel went on showing the edited value.
+/// This is what makes the setting mean what it says.
+///
+/// Ports held by peripherals of *other* protocols are stepped over, in the
+/// same order and by the same rule as [withEndpoints], so a two-UART board
+/// lands on `base` and `base + 1`. Duplicates matter: `deriveEndpointCommands`
+/// refuses a platform that has any.
+///
+/// Peripherals without a socket endpoint are returned untouched — there is no
+/// port to move. Nothing else about the platform changes, and in particular
+/// the rendered `.repl` does not need regenerating: ports are not part of it
+/// (see `repl_renderer.dart`), they reach Renode as Monitor commands derived
+/// from this model at boot.
+PlatformSpec rebaseEndpointPorts(
+  PlatformSpec platform,
+  CommsClass protocol,
+  int base,
+) {
+  bool movable(PeripheralInstance p) =>
+      protocolOfType(p.type) == protocol && p.endpoint is SocketBridgeEndpoint;
+
+  if (!platform.peripherals.any(movable)) return platform;
+
+  final taken = <int>{
+    for (final p in platform.peripherals)
+      if (!movable(p))
+        if (p.endpoint case final SocketBridgeEndpoint e) e.port,
+  };
+
+  return platform.copyWith(
+    peripherals: [
+      for (final p in platform.peripherals)
+        if (!movable(p))
+          p
+        else
+          p.copyWith(
+            endpoint: switch (p.endpoint) {
+              final SocketBridgeEndpoint e => () {
+                  final port = _freePort(base, taken);
+                  taken.add(port);
+                  return SocketBridgeEndpoint(
+                    port: port,
+                    bridgeName: e.bridgeName,
+                    flushOnConnect: e.flushOnConnect,
+                  );
+                }(),
+              _ => p.endpoint,
+            },
+          ),
+    ],
+  );
+}
+
 /// Adds [peripherals] to [platform], refusing any name the base `.repl` or an
 /// existing peripheral already uses.
 PlatformSpec acceptInto({

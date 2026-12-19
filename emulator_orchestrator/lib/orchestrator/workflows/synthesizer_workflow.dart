@@ -49,6 +49,11 @@ const _kLlmEngageMinScore = 0.5;
 /// failing the round. Generous so it never false-trips a slow load.
 const _kRenodeOpTimeout = Duration(seconds: 60);
 
+/// How long to wait at a pause that was not an unhandled access before
+/// giving up on being resumed. Generous: a person may be reading the
+/// terminal. But bounded, because nothing in the product sends a resume.
+const _kPauseWaitTimeout = Duration(minutes: 2);
+
 /// True when no specialized candidate (effective score >= [minScore])
 /// remains to try at [nextIndex] in the score-DESC candidate list —
 /// i.e. the symbol's appropriate hooks are used up and it's time to
@@ -71,8 +76,15 @@ class SynthesizerWorkflow {
   Stream<SynthesizerEvent> get events => _eventController.stream;
 
   /// Whether a synthesis run is currently active.
+  ///
+  /// True from the moment [run] is entered until its `finally`, so it is a
+  /// true "one at a time" guard. [cancel] does not touch it.
   var _isRunning = false;
   bool get isRunning => _isRunning;
+
+  /// Set by [cancel]; read by the iteration loop. Separate from [_isRunning]
+  /// so asking a run to stop cannot let the next one start on top of it.
+  var _cancelRequested = false;
 
   SynthesizerWorkflow({
     required this.emulationController,
@@ -98,6 +110,7 @@ class SynthesizerWorkflow {
     String? startFrom,
     List<String>? endAt,
     List<String>? initCommands,
+    List<String> endpointCommands = const [],
     int maxIterations = 500,
     Map<String, int> hookPreferences = const {},
     Map<String, int> hookOverrides = const {},
@@ -114,7 +127,65 @@ class SynthesizerWorkflow {
       throw SynthesizerException('Synthesizer is already running');
     }
 
+    // Everything from here to the `finally` that clears this flag must be
+    // inside a try. It used to be set here with the try opening two hundred
+    // lines later, after the pre-seed block — so an artifact-database failure
+    // while resolving a forced hook left the flag set for the lifetime of the
+    // process. Every later run then refused with "Synthesizer is already
+    // running", and the Stop button that would have cleared it is not
+    // rendered once the launcher nulls the progress state.
     _isRunning = true;
+    _cancelRequested = false;
+    try {
+      return await _run(
+        elfPath: elfPath,
+        elfHash: elfHash,
+        baseImagePath: baseImagePath,
+        replContent: replContent,
+        vectorTableOffset: vectorTableOffset,
+        startFrom: startFrom,
+        endAt: endAt,
+        initCommands: initCommands,
+        endpointCommands: endpointCommands,
+        maxIterations: maxIterations,
+        hookPreferences: hookPreferences,
+        hookOverrides: hookOverrides,
+        hookOverrideScopes: hookOverrideScopes,
+        resolvedHooks: resolvedHooks,
+        hookBindings: hookBindings,
+        symbolGroups: symbolGroups,
+        groupOverrides: groupOverrides,
+        memoryMapPath: memoryMapPath,
+        llmGenerator: llmGenerator,
+        platform: platform,
+      );
+    } finally {
+      _isRunning = false;
+    }
+  }
+
+  Future<SynthesizerResult> _run({
+    required String elfPath,
+    required String elfHash,
+    required String baseImagePath,
+    String? replContent,
+    String? vectorTableOffset,
+    String? startFrom,
+    List<String>? endAt,
+    List<String>? initCommands,
+    List<String> endpointCommands = const [],
+    int maxIterations = 20,
+    Map<String, int> hookPreferences = const {},
+    Map<String, int> hookOverrides = const {},
+    Map<String, String> hookOverrideScopes = const {},
+    Map<String, String> resolvedHooks = const {},
+    Map<String, HookBinding> hookBindings = const {},
+    List<SymbolGroup> symbolGroups = const [],
+    Map<String, GroupOverrideState> groupOverrides = const {},
+    String? memoryMapPath,
+    LlmHookGenerator? llmGenerator,
+    PlatformFacts? platform,
+  }) async {
     final stopwatch = Stopwatch()..start();
 
     // Timing instrumentation for the manifest: every stop condition
@@ -328,7 +399,7 @@ class SynthesizerWorkflow {
     }
 
     try {
-      while (iteration < maxIterations && _isRunning) {
+      while (iteration < maxIterations && !_cancelRequested) {
         closeIteration(iteration);
         iteration++;
         currentIterStart = stopwatch.elapsed;
@@ -346,7 +417,7 @@ class SynthesizerWorkflow {
         await _renodeOp('reset', emulationController.reset);
         await Future.delayed(const Duration(milliseconds: 500));
         await _loadFirmwareWithRetry(baseImagePath, elfPath,
-            replContent: replContent);
+            replContent: replContent, endpointCommands: endpointCommands);
 
         if (memoryMapPath != null && memoryMapPath.isNotEmpty) {
           await _renodeOp('loadMemoryMap',
@@ -404,7 +475,24 @@ class SynthesizerWorkflow {
             kind: 'pause',
             symbol: pauseEvent.symbol,
           ));
-          await _waitForResumeOrReset();
+          if (!await _waitForResumeOrReset()) {
+            // Nobody resumed it. Ending the run is the honest outcome: the
+            // loop has nothing to hook — this pause named no unhandled
+            // access — and continuing would spin on the same halt.
+            print('[Synthesizer] Nothing resumed the firmware; ending the '
+                'run at ${pauseEvent.symbol}.');
+            final result = buildResult(
+              success: false,
+              reason: _cancelRequested
+                  ? SynthesisTerminationReason.cancelled
+                  : SynthesisTerminationReason.pausedNotResumed,
+            );
+            _eventController.add(SynthesizerCompleted(
+              iteration: iteration,
+              result: result,
+            ));
+            return result;
+          }
           continue;
         }
 
@@ -686,9 +774,9 @@ class SynthesizerWorkflow {
       // downstream mistakes the sentinel for a hookable symbol.
       final result = buildResult(
         success: false,
-        reason: _isRunning
-            ? SynthesisTerminationReason.maxIterations
-            : SynthesisTerminationReason.cancelled,
+        reason: _cancelRequested
+            ? SynthesisTerminationReason.cancelled
+            : SynthesisTerminationReason.maxIterations,
       );
       _eventController.add(SynthesizerCompleted(
         iteration: iteration,
@@ -701,7 +789,6 @@ class SynthesizerWorkflow {
       try {
         await emulationController.reset().timeout(_kRenodeOpTimeout);
       } catch (_) {}
-      _isRunning = false;
     }
   }
 
@@ -777,29 +864,44 @@ class SynthesizerWorkflow {
   }
 
   /// Wait for the user to resume or reset emulation.
-  Future<void> _waitForResumeOrReset() async {
-    final completer = Completer<void>();
-
+  /// Wait for the firmware to be resumed or the machine reset.
+  ///
+  /// Returns false if neither happened within [_kPauseWaitTimeout], or if the
+  /// run was cancelled while waiting.
+  ///
+  /// This used to wait forever. Nothing in the product sends a resume — there
+  /// is no Resume control — and RESET stops the engine by *disconnecting*
+  /// rather than resetting it, so `onReset` never fires either. A firmware
+  /// that halted for any reason other than an unhandled access therefore
+  /// parked the synthesis loop permanently: its `finally` never ran, so the
+  /// comms session was never released and the terminal never stopped, and
+  /// the only way out was restarting the app.
+  Future<bool> _waitForResumeOrReset() async {
+    final completer = Completer<bool>();
     late StreamSubscription<void> resumeSub;
     late StreamSubscription<void> resetSub;
+    Timer? deadline;
+    Timer? cancelPoll;
 
-    resumeSub = emulationController.onResumed.listen((_) {
-      if (!completer.isCompleted) {
-        resumeSub.cancel();
-        resetSub.cancel();
-        completer.complete();
-      }
+    void finish(bool resumed) {
+      if (completer.isCompleted) return;
+      deadline?.cancel();
+      cancelPoll?.cancel();
+      resumeSub.cancel();
+      resetSub.cancel();
+      completer.complete(resumed);
+    }
+
+    resumeSub = emulationController.onResumed.listen((_) => finish(true));
+    resetSub = emulationController.onReset.listen((_) => finish(true));
+    deadline = Timer(_kPauseWaitTimeout, () => finish(false));
+    // Stop pressed while parked here should not have to wait out the
+    // deadline before the loop can unwind.
+    cancelPoll = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (_cancelRequested) finish(false);
     });
 
-    resetSub = emulationController.onReset.listen((_) {
-      if (!completer.isCompleted) {
-        resumeSub.cancel();
-        resetSub.cancel();
-        completer.complete();
-      }
-    });
-
-    await completer.future;
+    return completer.future;
   }
 
   /// Run a single Renode control round-trip under [_kRenodeOpTimeout].
@@ -818,7 +920,7 @@ class SynthesizerWorkflow {
   }
 
   Future<void> _loadFirmwareWithRetry(String baseImagePath, String elfPath,
-      {String? replContent}) async {
+      {String? replContent, List<String> endpointCommands = const []}) async {
     const maxRetries = 3;
     const retryDelay = Duration(seconds: 2);
 
@@ -828,7 +930,8 @@ class SynthesizerWorkflow {
         await _renodeOp(
             'load',
             () => emulationController.load(baseImagePath, elfPath,
-                replContent: replContent));
+                replContent: replContent,
+                endpointCommands: endpointCommands));
         return;
       } catch (e) {
         lastError = e;
@@ -967,9 +1070,21 @@ class SynthesizerWorkflow {
     return binding;
   }
 
-  /// Cancel a running synthesis (from external control).
+  /// Ask a running synthesis to stop at the end of its current iteration.
+  ///
+  /// This used to clear [_isRunning], which is also the "another run is
+  /// already going" guard. Cancelling therefore let a second run start while
+  /// the first was still inside an iteration — an iteration can sit in a 30s
+  /// pause wait or a minutes-long LLM call — and the second run setting the
+  /// flag back to true made the first loop's own condition pass again. Two
+  /// loops then drove one Renode, each resetting and reloading the machine
+  /// under the other.
+  ///
+  /// Cancelling now only sets this; the guard stays true until the run's
+  /// `finally` clears it, so the next run is refused until the first has
+  /// actually finished unwinding.
   void cancel() {
-    _isRunning = false;
+    _cancelRequested = true;
   }
 
   void dispose() {

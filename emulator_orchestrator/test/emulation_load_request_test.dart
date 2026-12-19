@@ -29,11 +29,17 @@ void main() {
   late _RecordingController controller;
   late EmulationWorkflow workflow;
 
-  EmulationLoadRequest request() => const EmulationLoadRequest(
+  EmulationLoadRequest request({bool startAfterLoad = true}) =>
+      EmulationLoadRequest(
         elfPath: '/dev/null',
         baseImagePath: '/dev/null',
         replContent: _derived,
-        initCommands: ['connector Connect sysbus.uart uart_term'],
+        initCommands: const ['cpu PC 0x8000'],
+        endpointCommands: const [
+          'emulation CreateServerSocketTerminal 1236 "uart0_term" false false',
+          'connector Connect sysbus.uart0 uart0_term',
+        ],
+        startAfterLoad: startAfterLoad,
       );
 
   setUp(() {
@@ -83,6 +89,47 @@ void main() {
         reason: 'connected or not, the engine should be told the same thing');
   });
 
+  test('socket wiring is issued with the load, not with the start', () async {
+    // It used to ride along with the run's init commands, which meant
+    // nothing could connect to a peripheral until the firmware had been
+    // started once. That is what forced a run to boot before it could wire
+    // up its terminals.
+    await workflow.restart(request());
+
+    expect(controller.loadedEndpointCommands, hasLength(2));
+    expect(controller.loadedEndpointCommands.first,
+        contains('CreateServerSocketTerminal'));
+    expect(controller.issuedInitCommands, ['cpu PC 0x8000'],
+        reason: "start carries the project's own commands and nothing else");
+  });
+
+  test('the cold path wires sockets too', () async {
+    // `restart` hands off to `start` when nothing is connected yet. That
+    // hand-off has dropped a field before.
+    controller.connected = false;
+    await workflow.restart(request());
+
+    expect(controller.loadedEndpointCommands, hasLength(2));
+  });
+
+  test('startAfterLoad: false loads the platform but does not run it',
+      () async {
+    // The synthesizer resets, reloads and starts on its own first iteration.
+    // Starting here as well booted the firmware twice for every run.
+    await workflow.restart(request(startAfterLoad: false));
+
+    expect(controller.loadedReplContent, contains('UART.CMSDK_APB_UART'),
+        reason: 'the platform still has to be loaded');
+    expect(controller.loadedEndpointCommands, hasLength(2),
+        reason: 'and its sockets still have to be opened');
+    expect(controller.startCount, 0, reason: 'but nothing may start it');
+  });
+
+  test('the default still starts, so a plain run is unaffected', () async {
+    await workflow.restart(request());
+    expect(controller.startCount, 1);
+  });
+
   test('adopting an engine clears whatever it was holding', () async {
     // Renode outlives the app, and can still own a socket terminal bound to
     // the port this run needs.
@@ -114,10 +161,21 @@ class _RecordingController implements EmulationController {
   String? loadedReplContent;
   String? loadedBaseImage;
   List<String>? issuedInitCommands;
+  List<String> loadedEndpointCommands = const [];
   int resetCount = 0;
+  int startCount = 0;
 
-  ({String? repl, String? base, List<String>? init}) snapshot() =>
-      (repl: loadedReplContent, base: loadedBaseImage, init: issuedInitCommands);
+  ({
+    String? repl,
+    String? base,
+    List<String>? init,
+    List<String> endpoints,
+  }) snapshot() => (
+        repl: loadedReplContent,
+        base: loadedBaseImage,
+        init: issuedInitCommands,
+        endpoints: loadedEndpointCommands,
+      );
 
   @override
   bool get isConnected => connected;
@@ -130,9 +188,10 @@ class _RecordingController implements EmulationController {
 
   @override
   Future<void> load(String baseImage, String elfPath,
-      {String? replContent}) async {
+      {String? replContent, List<String> endpointCommands = const []}) async {
     loadedBaseImage = baseImage;
     loadedReplContent = replContent;
+    loadedEndpointCommands = endpointCommands;
   }
 
   @override
@@ -143,6 +202,7 @@ class _RecordingController implements EmulationController {
     List<String>? initCommands,
     bool pauseOnUnhandled = true,
   }) async {
+    startCount++;
     issuedInitCommands = initCommands;
   }
 

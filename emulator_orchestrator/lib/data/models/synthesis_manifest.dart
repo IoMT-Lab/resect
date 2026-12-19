@@ -21,6 +21,15 @@ enum SynthesisTerminationReason {
 
   /// The user cancelled the run.
   cancelled,
+
+  /// The firmware halted for something other than an unhandled access — an
+  /// `endAt` symbol, a wait-for-interrupt, a fault — and nothing resumed it
+  /// before the wait expired.
+  ///
+  /// Distinct from [cancelled]: nobody asked for this, the run simply had
+  /// nothing further to do. There is no symbol to hook, because the pause
+  /// named no unhandled access.
+  pausedNotResumed,
 }
 
 /// Parse a [SynthesisTerminationReason] from its `.name`; tolerant of

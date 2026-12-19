@@ -115,7 +115,7 @@ Future<void> main(List<String> args) async {
         elfPath: emu.elfFilePath!,
         baseImagePath: basePath,
         replContent: boot.replText,
-        initCommands: boot.endpointCommands,
+        endpointCommands: boot.endpointCommands,
         vectorTableOffset: emu.emulationConfig.vectorTableOffset,
         startFrom: emu.emulationConfig.startFrom,
         endAt: emu.emulationConfig.endAt,

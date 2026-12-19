@@ -36,6 +36,8 @@ class EmulationLoadRequest {
     this.startFrom,
     this.endAt,
     this.initCommands,
+    this.endpointCommands = const [],
+    this.startAfterLoad = true,
     this.pauseOnUnhandled = true,
     this.resolvedOverrides = const {},
     this.memoryMapPath,
@@ -54,8 +56,22 @@ class EmulationLoadRequest {
   final String? startFrom;
   final List<String>? endAt;
 
-  /// Monitor commands issued after the platform loads — endpoint wiring.
+  /// The project's own Monitor commands, issued when execution starts. A
+  /// failure in one of these stops the run.
   final List<String>? initCommands;
+
+  /// Socket-terminal wiring, issued as part of loading the platform. Separate
+  /// from [initCommands] because it is machine setup rather than part of a
+  /// run, and because a failure here is survivable.
+  final List<String> endpointCommands;
+
+  /// Whether to begin execution once the platform is loaded.
+  ///
+  /// False when a synthesizer is about to own the run: it resets, reloads and
+  /// starts on its own first iteration, so starting here booted the firmware
+  /// a second time for nothing and left a stray engine-initiated pause in the
+  /// trace.
+  final bool startAfterLoad;
 
   final bool pauseOnUnhandled;
   final Map<String, HookSpec> resolvedOverrides;
@@ -108,6 +124,7 @@ class EmulationWorkflow {
     final startFrom = request.startFrom;
     final endAt = request.endAt;
     final initCommands = request.initCommands;
+    final endpointCommands = request.endpointCommands;
     final pauseOnUnhandled = request.pauseOnUnhandled;
     final resolvedOverrides = request.resolvedOverrides;
     final memoryMapPath = request.memoryMapPath;
@@ -134,11 +151,21 @@ class EmulationWorkflow {
       await emulationController.reset();
 
       await _loadFirmwareWithRetry(baseImagePath, elfPath,
-          replContent: replContent);
+          replContent: replContent, endpointCommands: endpointCommands);
       await _applyMemoryMap(memoryMapPath);
       await _applyForcedOverrides(resolvedOverrides);
       await _setupTraceChannels();
       await _setupLifecycleListeners();
+
+      // A synthesizer about to take over resets, reloads and starts on its
+      // own first iteration. Starting here as well booted the firmware twice
+      // per run — the second boot's stop is the stray engine-initiated pause
+      // in the trace, and the banner printed twice in the terminal.
+      if (!request.startAfterLoad) {
+        onStateChanged(EmulationState.stopped);
+        return;
+      }
+
       await _startEmulation(
         vectorTableOffset: vectorTableOffset,
         startFrom: startFrom,
@@ -152,8 +179,18 @@ class EmulationWorkflow {
       stderr
         ..writeln('[emulation_workflow.start] FAILED: $e')
         ..writeln(st.toString());
-      // Tear down the engine if startup failed partway through.
+      // Tear down the engine if startup failed partway through, and the
+      // channels with it. Stopping the engine alone left the controller, the
+      // trace source and the call-graph source all claiming to be connected
+      // to a disposed client.
+      _disconnectAllChannels();
       await engineLifecycle.stop();
+      // Say so. Without this the state stays whatever it was — usually
+      // `running` — and the Call Graph view then offers only PAUSE, which
+      // throws every time because there is no engine. RESET, the control
+      // that would clear the session, renders only for `paused`, so there is
+      // no way out of that view at all.
+      onStateChanged(EmulationState.stopped);
       throw EmulationException('Failed to start emulation', e);
     }
   }
@@ -176,6 +213,7 @@ class EmulationWorkflow {
     final startFrom = request.startFrom;
     final endAt = request.endAt;
     final initCommands = request.initCommands;
+    final endpointCommands = request.endpointCommands;
     final pauseOnUnhandled = request.pauseOnUnhandled;
     final resolvedOverrides = request.resolvedOverrides;
     final memoryMapPath = request.memoryMapPath;
@@ -195,7 +233,7 @@ class EmulationWorkflow {
       }
 
       await _loadFirmwareWithRetry(baseImagePath, elfPath,
-          replContent: replContent);
+          replContent: replContent, endpointCommands: endpointCommands);
       await _applyMemoryMap(memoryMapPath);
       await _applyForcedOverrides(resolvedOverrides);
 
@@ -204,6 +242,16 @@ class EmulationWorkflow {
       await _setupTraceChannels();
 
       await _setupLifecycleListeners();
+
+      // A synthesizer about to take over resets, reloads and starts on its
+      // own first iteration. Starting here as well booted the firmware twice
+      // per run — the second boot's stop is the stray engine-initiated pause
+      // in the trace, and the banner printed twice in the terminal.
+      if (!request.startAfterLoad) {
+        onStateChanged(EmulationState.stopped);
+        return;
+      }
+
       await _startEmulation(
         vectorTableOffset: vectorTableOffset,
         startFrom: startFrom,
@@ -217,6 +265,10 @@ class EmulationWorkflow {
       stderr
         ..writeln('[emulation_workflow.restart] FAILED: $e')
         ..writeln(st.toString());
+      // Same reasoning as `start`. This path had no teardown at all: it had
+      // already cancelled the lifecycle subscriptions on the way in, so even
+      // a real engine-side transition could no longer correct the state.
+      onStateChanged(EmulationState.stopped);
       throw EmulationException('Failed to restart emulation', e);
     }
   }
@@ -322,7 +374,7 @@ class EmulationWorkflow {
   /// [baseImagePath] is only ever read — one `.repl` is routinely shared by
   /// several projects.
   Future<void> _loadFirmwareWithRetry(String baseImagePath, String elfPath,
-      {String? replContent}) async {
+      {String? replContent, List<String> endpointCommands = const []}) async {
     print('Loading firmware: $baseImagePath and $elfPath'
         '${replContent != null ? ' (derived platform)' : ''}');
 
@@ -330,7 +382,7 @@ class EmulationWorkflow {
     for (var attempt = 0; attempt < maxLoadRetries; attempt++) {
       try {
         await emulationController.load(baseImagePath, elfPath,
-            replContent: replContent);
+            replContent: replContent, endpointCommands: endpointCommands);
         return;
       } catch (e) {
         lastError = e;

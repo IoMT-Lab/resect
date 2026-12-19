@@ -57,7 +57,14 @@ class SynthesisController {
   ///
   /// Without this the UI booted the base `.repl` and every peripheral the
   /// project had discovered was silently absent.
-  ({String? replContent, List<String> initCommands}) _materialize(
+  /// The platform text, the project's own init commands, and the socket
+  /// wiring — kept apart.
+  ///
+  /// These used to be concatenated into one list, which forced the socket
+  /// wiring to be issued when execution started. That is why a run had to
+  /// boot the firmware before anything could connect to a peripheral.
+  ({String? replContent, List<String> initCommands, List<String> endpoints})
+      _materialize(
     Emulator emulator,
     List<String>? configInitCommands,
   ) {
@@ -66,7 +73,11 @@ class SynthesisController {
         ? File(path).readAsStringSync()
         : '';
     if (emulator.platform.isEmpty || baseText.isEmpty) {
-      return (replContent: null, initCommands: configInitCommands ?? const []);
+      return (
+        replContent: null,
+        initCommands: configInitCommands ?? const [],
+        endpoints: const [],
+      );
     }
     final materialized =
         materializePlatform(emulator: emulator, baseReplText: baseText);
@@ -75,10 +86,8 @@ class SynthesisController {
     }
     return (
       replContent: materialized.replText,
-      initCommands: [
-        ...?configInitCommands,
-        ...materialized.endpointCommands,
-      ],
+      initCommands: configInitCommands ?? const [],
+      endpoints: materialized.endpointCommands,
     );
   }
 
@@ -183,6 +192,10 @@ class SynthesisController {
       vectorTableOffset: config.vectorTableOffset,
       startFrom: config.startFrom,
       initCommands: boot.initCommands,
+      endpointCommands: boot.endpoints,
+      // The synthesizer resets, reloads and starts on its own first
+      // iteration. Starting here too booted the firmware twice per run.
+      startAfterLoad: false,
       pauseOnUnhandled: true,
       hookOverrides: hookOverrides,
       hookOverrideScopes: hookOverrideScopes,
@@ -246,6 +259,7 @@ class SynthesisController {
         startFrom: config.startFrom,
         endAt: config.endAt,
         initCommands: boot.initCommands,
+        endpointCommands: boot.endpoints,
         hookPreferences: hookPreferences,
         hookOverrides: hookOverrides,
         hookOverrideScopes: hookOverrideScopes,
@@ -259,7 +273,15 @@ class SynthesisController {
         maxIterations: ref.read(synthesisMaxIterationsProvider),
       );
     } finally {
-      if (ownComms) await comms.release();
+      if (ownComms) {
+        await comms.release();
+        // Forget what the session owned, or the terminal supervisor keeps
+        // believing those links belong to someone else: it then refuses to
+        // detach them in stop() for the rest of the app's life, and rebuilds
+        // a configured device on every reset even after the user has turned
+        // the device off.
+        ref.read(commsSessionOwnedLinksProvider.notifier).state = const {};
+      }
       // Terminal links are not the comms session's to release — it only owns
       // the ones it opened for a configured device, and those are recorded so
       // the supervisor shares rather than closes them.
@@ -295,7 +317,15 @@ class SynthesisController {
     // This path starts emulation and returns while the firmware keeps
     // running, so the comms links must outlive the method: the controller
     // owns them until reset/dispose/the next run.
+    //
+    // Null it immediately. Releasing detaches by peripheral *name*, so a
+    // field still pointing at a released scope can, on the next release, tear
+    // down a link some other owner has since attached under that same name.
+    // Anything throwing between here and the reassignment below used to leave
+    // exactly that.
     await _ownedCommsSession?.release();
+    _ownedCommsSession = null;
+    ref.read(commsSessionOwnedLinksProvider.notifier).state = const {};
 
     // Boot before connecting — see the note in startSynthesis. The restart
     // resets Renode, which destroys the socket terminal a link needs.
@@ -308,6 +338,7 @@ class SynthesisController {
       startFrom: config.startFrom,
       endAt: config.endAt,
       initCommands: boot.initCommands,
+      endpointCommands: boot.endpoints,
       pauseOnUnhandled: config.pauseOnUnhandled,
       hookOverrides: hookOverrides,
       hookOverrideScopes: hookOverrideScopes,
@@ -337,19 +368,35 @@ class SynthesisController {
   }
 
   /// Reset emulation and clear all live state.
+  ///
+  /// The local cleanup runs in a `finally` because it used to sit after an
+  /// awaited `resetEmulation()`. When that threw — a wedged engine, a Renode
+  /// that had already gone — none of it ran: subscriptions stayed live, the
+  /// comms session stayed held, and the highlights kept updating from a run
+  /// that no longer existed. RESET is the control someone reaches for when
+  /// things are already wrong, so it is the one that must not need the engine
+  /// to be healthy.
   Future<void> reset() async {
     final orchestrator = ref.read(emulationOrchestratorProvider);
-    await orchestrator.resetEmulation();
-    _cancelSubscriptions();
-    await _ownedCommsSession?.release();
-    _ownedCommsSession = null;
-    ref.read(executedSymbolsProvider.notifier).state = {};
-    ref.read(hookedSymbolsProvider.notifier).state = {};
-    ref.read(synthesisProgressProvider.notifier).state = null;
-    ref.read(synthesisResultProvider.notifier).state = null;
-    ref.read(traceActivityEventsProvider.notifier).state = [
-      TraceActivityEvent.reset(),
-    ];
+    try {
+      await orchestrator.resetEmulation();
+    } finally {
+      _cancelSubscriptions();
+      await _ownedCommsSession?.release();
+      _ownedCommsSession = null;
+      ref.read(commsSessionOwnedLinksProvider.notifier).state = const {};
+      // The supervisor would otherwise keep retrying against an engine that
+      // has just been stopped, once per link-change, for the rest of the
+      // session.
+      await ref.read(uartTerminalControllerProvider).stop();
+      ref.read(executedSymbolsProvider.notifier).state = {};
+      ref.read(hookedSymbolsProvider.notifier).state = {};
+      ref.read(synthesisProgressProvider.notifier).state = null;
+      ref.read(synthesisResultProvider.notifier).state = null;
+      ref.read(traceActivityEventsProvider.notifier).state = [
+        TraceActivityEvent.reset(),
+      ];
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -513,6 +560,7 @@ class SynthesisController {
     _cancelSubscriptions();
     unawaited(_ownedCommsSession?.release() ?? Future.value());
     _ownedCommsSession = null;
+    ref.read(commsSessionOwnedLinksProvider.notifier).state = const {};
   }
 
   /// Fold run-level fidelity metrics + executed-symbols into the

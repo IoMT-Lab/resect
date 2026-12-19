@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app_providers.dart';
 import 'comms_bus_provider.dart';
+import 'comms_config_providers.dart';
 import 'config_providers.dart';
 import 'uart_terminal_buffer.dart';
 
@@ -137,6 +138,12 @@ class UartTerminalController {
   /// before them can only time out.
   Future<void> start() async {
     if (_disposed || !_ref.read(uartTerminalEnabledProvider)) return;
+    // A new run starts a new console. Scrollback survives a run *ending* —
+    // that is what [stop] is careful about — but carrying it into the next
+    // run interleaves two boots in one pane with nothing marking the seam.
+    for (final buffer in _buffers.values) {
+      buffer.clear();
+    }
     _supervised
       ..clear()
       ..addAll(_ref.read(uartEndpointsProvider).map((e) => e.peripheral));
@@ -148,7 +155,10 @@ class UartTerminalController {
       _rebind();
       unawaited(_reattachDropped());
     });
-    await _reattachDropped();
+    // Only the first attempt reports a failure in the pane. Later ones run on
+    // every link change, including the drop that *is* a run ending — and
+    // "nothing is listening" is true and useless at that moment.
+    await _reattachDropped(announceFailures: true);
   }
 
   /// Stop supervising and drop exactly the links this controller opened.
@@ -174,7 +184,26 @@ class UartTerminalController {
   bool _ownedElsewhere(String peripheral) =>
       _ref.read(commsSessionOwnedLinksProvider).contains(peripheral);
 
-  Future<void> _reattachDropped() async {
+  /// The device to put back on [peripheral] when its link has dropped.
+  ///
+  /// A Renode reset between synthesizer iterations drops every link, and this
+  /// controller is the only thing that re-attaches. Re-attaching with a silent
+  /// device unconditionally — which is what it used to do — meant a configured
+  /// Echo or scripted device lasted exactly one iteration and then vanished
+  /// without a word.
+  ///
+  /// When the comms session opened the link, rebuild what the project asked
+  /// for. When this controller opened it, silence is right: nothing is
+  /// attached, and a person typing does not want a device answering over them.
+  DeviceHandler _handlerToRestore(String peripheral) {
+    if (!_ownedElsewhere(peripheral)) return const SilentDeviceHandler();
+    final config = _ref.read(commsProtocolConfigProvider)[CommsClass.uart];
+    return config == null
+        ? const SilentDeviceHandler()
+        : deviceHandlerFor(config);
+  }
+
+  Future<void> _reattachDropped({bool announceFailures = false}) async {
     if (_disposed || _reattaching) return;
     _reattaching = true;
     try {
@@ -186,7 +215,7 @@ class UartTerminalController {
           await service.attach(
             peripheral: e.peripheral,
             port: e.port,
-            handler: const SilentDeviceHandler(),
+            handler: _handlerToRestore(e.peripheral),
             // Short: the endpoint is opened by the run's init commands, so it
             // should already be there. A long budget would stall for half a
             // minute every time a platform declares an endpoint Renode never
@@ -196,6 +225,17 @@ class UartTerminalController {
           );
         } on LinkUnavailableException catch (err) {
           debugPrint('UART terminal: ${e.peripheral} unreachable ($err)');
+          // Say so in the pane, but only when a run has just been started.
+          // The run carries on without the socket — a peripheral whose
+          // terminal could not be opened still works for the firmware — but
+          // an empty pane is indistinguishable from firmware that has not
+          // printed yet, so silence at that moment reads as a hang.
+          if (!announceFailures) continue;
+          bufferFor(e.peripheral).notice(
+            '— no terminal on tcp/${e.port}: nothing is listening. '
+            'The firmware still drives this peripheral; you just cannot '
+            'reach it from here. —',
+          );
         }
       }
       _rebind();

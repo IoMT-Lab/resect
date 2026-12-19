@@ -42,8 +42,17 @@ class DartTraceSource implements TraceSource {
     _seen.clear();
   }
 
+  /// Connected *and* there is still an engine behind it.
+  ///
+  /// Same shape as `DartEmulationController.isConnected`, and for the same
+  /// reason: `_connected` is a flag this class sets, and
+  /// `EngineLifecycle.stop()` disposes the client without telling it. Today
+  /// nothing is caught by this because every caller disconnects the trace
+  /// source explicitly first, so it is a guard rather than a fix — but the
+  /// controller's version of this was also harmless right up until a code
+  /// path stopped doing that.
   @override
-  bool get isConnected => _connected;
+  bool get isConnected => _connected && _engine.client != null;
 
   @override
   Stream<TraceEvent> get traceStream => _traceController.stream;

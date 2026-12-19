@@ -65,3 +65,6 @@ workdir/
 
 # Working papers / drafts — not part of the shipped repo
 papers/
+
+# Planning notes — local working documents, not shipped with the repo.
+planning/

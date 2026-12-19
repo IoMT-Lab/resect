@@ -8,6 +8,7 @@ import 'package:emulator_orchestrator/orchestrator/comms/comms_link_service.dart
 import 'package:emulator_orchestrator/orchestrator/comms/device_handler.dart';
 import 'package:emulator_ui/providers/app_providers.dart';
 import 'package:emulator_ui/providers/comms_bus_provider.dart';
+import 'package:emulator_ui/providers/comms_config_providers.dart';
 import 'package:emulator_ui/providers/config_providers.dart';
 import 'package:emulator_ui/providers/uart_terminal_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -166,6 +167,24 @@ void main() {
           isFalse);
     });
 
+    test('an unreachable endpoint says so in the pane', () async {
+      // An empty pane looks exactly like firmware that has not printed yet,
+      // so silence here reads as a hang rather than a missing socket.
+      final free = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final dead = free.port;
+      await free.close();
+      open([_uart('uart0', dead)]);
+
+      final controller = container.read(uartTerminalControllerProvider);
+      await controller.start();
+
+      final lines = controller.bufferFor('uart0').lines;
+      expect(lines, isNotEmpty, reason: 'the pane must not just sit blank');
+      expect(lines.last.notice, isTrue,
+          reason: 'it is Resect speaking, not the firmware');
+      expect(lines.last.text, contains('$dead'));
+    });
+
     test('does nothing when the preference is off', () async {
       final off = ProviderContainer(overrides: [
         commsLinkServiceProvider.overrideWithValue(links),
@@ -193,6 +212,29 @@ void main() {
 
       expect(links.isAttached('uart0'), isFalse);
       expect(links.isAttached('uart1'), isTrue);
+    });
+
+    test('a new run starts a clean pane', () async {
+      // Scrollback survives a run *ending* so it can be read afterwards, but
+      // carrying it into the next run puts two boots in one pane with nothing
+      // marking the seam.
+      open([_uart('uart0', server.port)]);
+      final controller = container.read(uartTerminalControllerProvider);
+      await controller.start();
+
+      final buffer = controller.bufferFor('uart0');
+      accepted.first.add('from the first run\n'.codeUnits);
+      await accepted.first.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(buffer.lines, isNotEmpty);
+
+      await controller.stop();
+      expect(buffer.lines, isNotEmpty,
+          reason: 'stopping must not discard it — that is what stop promises');
+
+      await controller.start();
+      expect(buffer.lines, isEmpty,
+          reason: 'the next run begins a new console');
     });
 
     test('keeps the scrollback — a run ending is not a reason to lose it',
@@ -231,6 +273,63 @@ void main() {
       expect(links.isAttached('uart0'), isTrue,
           reason: 'the supervisor should have reconnected');
       expect(links.link('uart0')!.isConnected, isTrue);
+    });
+
+    test('a session-owned link keeps its configured device across a drop',
+        () async {
+      // Renode is reset between synthesizer iterations, so every link drops
+      // and this controller is the only thing that re-attaches. It used to
+      // re-attach with a silent device unconditionally, which meant a
+      // configured Echo lasted exactly one iteration and then vanished with
+      // no message.
+      open([_uart('uart0', server.port)]);
+      container.read(commsProtocolConfigProvider.notifier).state = {
+        CommsClass.uart: const CommsProtocolConfig(
+          port: 1236,
+          handler: CommsDeviceHandlerKind.echo,
+          attached: true,
+        ),
+      };
+      container.read(commsSessionOwnedLinksProvider.notifier).state = {'uart0'};
+
+      await container.read(uartTerminalControllerProvider).start();
+      expect(accepted, hasLength(1));
+
+      accepted.first.destroy();
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      expect(links.isAttached('uart0'), isTrue);
+      expect(accepted, hasLength(2), reason: 'it should have reconnected');
+
+      // The far end should echo, which a silent device would not.
+      final echoed = accepted.last.first;
+      accepted.last.add('hello\n'.codeUnits);
+      await accepted.last.flush();
+      expect(String.fromCharCodes(await echoed), 'hello\n');
+    });
+
+    test('a link this controller owns stays silent across a drop', () async {
+      // Nothing is attached, so the user is typing at the terminal themselves
+      // and does not want a device answering over them.
+      open([_uart('uart0', server.port)]);
+      container.read(commsProtocolConfigProvider.notifier).state = {
+        CommsClass.uart: const CommsProtocolConfig(
+          port: 1236,
+          handler: CommsDeviceHandlerKind.echo,
+        ),
+      };
+
+      await container.read(uartTerminalControllerProvider).start();
+      accepted.first.destroy();
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      expect(accepted, hasLength(2));
+
+      final received = <int>[];
+      accepted.last.listen(received.addAll);
+      accepted.last.add('hello\n'.codeUnits);
+      await accepted.last.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(received, isEmpty,
+          reason: 'a silent device answers nothing; an echo would send it back');
     });
   });
 }

@@ -237,4 +237,39 @@ void main() {
       );
     });
   });
+
+  group('isEndpointCommand', () {
+    test('recognises the commands this file generates', () {
+      expect(isEndpointCommand(createServerSocketTerminal(1236, 'uart0_term')),
+          isTrue);
+      expect(isEndpointCommand(connectorConnect('sysbus.uart0', 'uart0_term')),
+          isTrue);
+    });
+
+    test('every derived command is recognised', () {
+      // The predicate decides whether a failure is survivable. A command this
+      // file emits but the predicate does not know about would take a whole
+      // run down for an unreachable socket.
+      const platform = PlatformSpec(peripherals: [
+        PeripheralInstance(
+          name: 'uart0',
+          type: 'UART.CMSDK_APB_UART',
+          attachment: PeripheralAttachment(addresses: [0x40004000]),
+          endpoint: SocketBridgeEndpoint(port: 1236, bridgeName: 'uart0_term'),
+        ),
+      ]);
+      final commands = deriveEndpointCommands(platform);
+      expect(commands, isNotEmpty);
+      expect(commands.every(isEndpointCommand), isTrue);
+    });
+
+    test('does not claim a project\'s own init commands', () {
+      // Those are the user's, and a failure in one is a real failure.
+      expect(isEndpointCommand('sysbus LoadELF @/tmp/fw.elf'), isFalse);
+      expect(isEndpointCommand('cpu PC 0x8000'), isFalse);
+      expect(isEndpointCommand('emulation CreateUartPtyTerminal "t" "/tmp/p"'),
+          isFalse);
+      expect(isEndpointCommand(''), isFalse);
+    });
+  });
 }

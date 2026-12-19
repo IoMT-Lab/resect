@@ -22,6 +22,7 @@ class CommsProtocolConfig {
     required this.port,
     this.handler = CommsDeviceHandlerKind.silent,
     this.attached = false,
+    this.replies = const {},
   });
 
   /// TCP port of the peripheral's socket endpoint — the one Renode opens with
@@ -38,21 +39,33 @@ class CommsProtocolConfig {
   /// that happens.
   final bool attached;
 
+  /// What a [CommsDeviceHandlerKind.scripted] device answers: the trimmed
+  /// line the firmware sent, mapped to the text to send back.
+  ///
+  /// Empty for every other handler kind. It lives here rather than being
+  /// passed in at attach time because it is a project decision — "when this
+  /// firmware says X, the device says Y" — and has to survive a reload like
+  /// the port and the handler choice do.
+  final Map<String, String> replies;
+
   CommsProtocolConfig copyWith({
     int? port,
     CommsDeviceHandlerKind? handler,
     bool? attached,
+    Map<String, String>? replies,
   }) =>
       CommsProtocolConfig(
         port: port ?? this.port,
         handler: handler ?? this.handler,
         attached: attached ?? this.attached,
+        replies: replies ?? this.replies,
       );
 
   Map<String, dynamic> toJson() => {
         'port': port,
         'handler': handler.name,
         'attached': attached,
+        if (replies.isNotEmpty) 'replies': replies,
       };
 
   /// Tolerant on every field: this is session configuration, and a value a
@@ -68,6 +81,12 @@ class CommsProtocolConfig {
           orElse: () => CommsDeviceHandlerKind.silent,
         ),
         attached: json['attached'] as bool? ?? false,
+        replies: switch (json['replies']) {
+          final Map<dynamic, dynamic> m => {
+              for (final e in m.entries) '${e.key}': '${e.value}',
+            },
+          _ => const {},
+        },
       );
 
   @override
@@ -76,15 +95,43 @@ class CommsProtocolConfig {
       (other is CommsProtocolConfig &&
           other.port == port &&
           other.handler == handler &&
-          other.attached == attached);
+          other.attached == attached &&
+          _sameReplies(other.replies, replies));
 
   @override
-  int get hashCode => Object.hash(port, handler, attached);
+  int get hashCode => Object.hash(port, handler, attached, _repliesHash(replies));
 
   @override
   String toString() =>
       'CommsProtocolConfig(port: $port, handler: ${handler.name}, '
-      'attached: $attached)';
+      'attached: $attached, replies: ${replies.length})';
+}
+
+/// Maps are compared by identity, so [CommsProtocolConfig] needs these to keep
+/// `==` structural. Riverpod suppresses a rebuild when the new state equals the
+/// old one, so an identity comparison here would make an edited reply table
+/// look like a change every time and an unchanged one look edited after a
+/// reload.
+///
+/// `package:collection` would supply `MapEquality`, but it is not a dependency
+/// of this package and nothing else here needs it.
+bool _sameReplies(Map<String, String> a, Map<String, String> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (final e in a.entries) {
+    if (b[e.key] != e.value) return false;
+  }
+  return true;
+}
+
+/// Order-independent, so two equal tables built in different orders hash the
+/// same.
+int _repliesHash(Map<String, String> replies) {
+  var h = 0;
+  for (final e in replies.entries) {
+    h ^= Object.hash(e.key, e.value);
+  }
+  return h;
 }
 
 /// The one table of default ports.
