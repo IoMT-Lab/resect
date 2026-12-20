@@ -11,10 +11,13 @@ import '../../data/models/comms_assignment.dart';
 /// - Symbols absent from [graph] fall out of the merged map.
 /// - Symbols in neither map stay out entirely.
 ///
-/// Known debt: [CommsAssignment] records no provenance, so "existing wins"
-/// cannot distinguish a deliberate user choice from a prior run's classifier
-/// suggestion — once persisted, a stale suggestion outranks an improved
-/// classifier forever.
+/// "Existing wins" is unconditional on purpose. [CommsAssignment.provenance]
+/// now says who established an entry, so the rule *could* let a fresh
+/// classifier suggestion replace a stale `classifier` entry — but projects
+/// written before that field existed load as `classifier` whatever their
+/// origin, and that includes every dismissal a user made by hand. Overriding
+/// on provenance would silently undo those. It stays unconditional until the
+/// field has been carried by real projects.
 Map<String, CommsAssignment> mergeCommsAssignments({
   required CallGraph graph,
   required Map<String, CommsAssignment> existing,

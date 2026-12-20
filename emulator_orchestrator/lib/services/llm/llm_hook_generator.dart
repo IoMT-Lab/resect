@@ -5,6 +5,8 @@ import 'package:resect_signatures/resect_signatures.dart';
 
 import '../../data/database/artifact_database.dart';
 import '../../data/models/target_arch.dart';
+import '../comms/forwarding_target.dart';
+import '../platform/mmio_extractor.dart';
 import '../hooks/hook_classifier.dart';
 import 'llm_client.dart';
 import 'llm_profiles.dart';
@@ -13,7 +15,9 @@ import '../rag/rag_index.dart';
 import '../rag/retrieval_query_builder.dart';
 import '../rag/retriever.dart';
 
-export '../hooks/hook_classifier.dart' show ClassificationResult, HookInvariant, InvariantResult;
+export '../comms/forwarding_target.dart' show ForwardingTarget;
+export '../hooks/hook_classifier.dart'
+    show ClassificationResult, HookInvariant, InvariantResult;
 
 /// Authoritative platform context fed to the LLM ahead of any
 /// retrieval / few-shot blocks. The whole point of this struct is to
@@ -430,6 +434,8 @@ don't exist:
     PlatformFacts? platform,
     FunctionSignature? signature,
     TargetArch? targetArch,
+    ForwardingTarget? forwardTo,
+    List<MmioRegion> mmioRegions = const [],
   }) async* {
     await for (final ev in generateEvents(
       userPrompt: userPrompt,
@@ -440,6 +446,8 @@ don't exist:
       platform: platform,
       signature: signature,
       targetArch: targetArch,
+      forwardTo: forwardTo,
+      mmioRegions: mmioRegions,
     )) {
       if (ev is LlmResponseChunk) yield ev.text;
     }
@@ -464,17 +472,29 @@ don't exist:
     PlatformFacts? platform,
     FunctionSignature? signature,
     TargetArch? targetArch,
+    ForwardingTarget? forwardTo,
+    List<MmioRegion> mmioRegions = const [],
   }) async* {
     _lastClassification = null;
-    final cls = await _tryClassify(
-      targetSymbol: targetSymbol,
-      elfHash: elfHash,
-      signature: signature,
-    );
-    if (cls != null) {
-      _lastClassification = cls;
-      yield LlmResponseChunk(cls.hook.code);
-      return;
+    // The rule engine is not consulted for a forwarding hook, and the bypass
+    // has to be explicit. Every rule in the classifier produces a stub, so a
+    // comms symbol that happens to match one would silently become
+    // `return 0` instead of carrying its payload anywhere. The only existing
+    // way to disable classification is to withhold `artifactDb` — which also
+    // withholds the pinned decompilation, the single input forwarding needs
+    // most. "Author a hook onto sysbus.uart" is not a question the rules can
+    // answer, so it does not get asked.
+    if (forwardTo == null) {
+      final cls = await _tryClassify(
+        targetSymbol: targetSymbol,
+        elfHash: elfHash,
+        signature: signature,
+      );
+      if (cls != null) {
+        _lastClassification = cls;
+        yield LlmResponseChunk(cls.hook.code);
+        return;
+      }
     }
 
     final prompt = await composePrompt(
@@ -486,9 +506,14 @@ don't exist:
       platform: platform,
       signature: signature,
       targetArch: targetArch,
+      forwardTo: forwardTo,
+      mmioRegions: mmioRegions,
     );
 
-    yield* _authorWithWatchdog(prompt);
+    yield* _authorWithWatchdog(
+      prompt,
+      system: forwardTo == null ? systemPrompt : forwardingSystemPrompt,
+    );
   }
 
   /// Stream the hook body under the `authorship` profile, watching
@@ -500,7 +525,10 @@ don't exist:
   /// thinking disabled and an explicit "emit the body now"
   /// directive. Applies to every consumer (dialog, auto-tune,
   /// synthesizer) since they all route through here.
-  Stream<LlmStreamEvent> _authorWithWatchdog(String prompt) async* {
+  Stream<LlmStreamEvent> _authorWithWatchdog(
+    String prompt, {
+    String system = systemPrompt,
+  }) async* {
     const p = LlmProfiles.authorship;
     _lastWatchdogFired = false;
 
@@ -510,7 +538,7 @@ don't exist:
 
     await for (final ev in client.generateEvents(
       prompt,
-      system: systemPrompt,
+      system: system,
       stop: _kStopSequences,
       think: p.think,
       temperature: p.temperature,
@@ -539,13 +567,14 @@ don't exist:
     // selection (see TODO) would give a tighter scaffold here; until
     // then, disabling thinking is the decisive lever.
     _lastWatchdogFired = true;
-    final narrowed = '$prompt\n\n'
+    final narrowed =
+        '$prompt\n\n'
         '## Constraint\n'
         'Do NOT reason further. Emit ONLY the Python hook body now, '
         'nothing else.';
     yield* client.generateEvents(
       narrowed,
-      system: systemPrompt,
+      system: system,
       stop: _kStopSequences,
       think: false,
       temperature: 0.0,
@@ -614,6 +643,8 @@ don't exist:
     PlatformFacts? platform,
     FunctionSignature? signature,
     TargetArch? targetArch,
+    ForwardingTarget? forwardTo,
+    List<MmioRegion> mmioRegions = const [],
   }) async {
     final query = [userPrompt, ?targetSymbol].join('\n');
 
@@ -644,10 +675,9 @@ don't exist:
     // exactly what the function does. Cosine ranking against the
     // user prompt loses these chunks because the prompt names the
     // function, not its parameter types.
-    pinnedHits.addAll(await pinnedDataTypeHits(
-      elfHash: elfHash,
-      signature: signature,
-    ));
+    pinnedHits.addAll(
+      await pinnedDataTypeHits(elfHash: elfHash, signature: signature),
+    );
 
     final pinnedIds = pinnedHits.map((h) => h.id).toSet();
     // The pinned hits use synthetic negative IDs that don't exist in
@@ -655,12 +685,9 @@ don't exist:
     // pulling the SAME (sourceKind, sourceId) again as a real chunk
     // — leaving the function's own decomp glued into the prompt
     // twice. Post-filter cosine hits by (kind, id) to drop dupes.
-    final pinnedKeys = {
-      for (final h in pinnedHits) (h.sourceKind, h.sourceId),
-    };
+    final pinnedKeys = {for (final h in pinnedHits) (h.sourceKind, h.sourceId)};
 
-    final remainingCtxK =
-        _kTotalContext - _kHookExamples - pinnedHits.length;
+    final remainingCtxK = _kTotalContext - _kHookExamples - pinnedHits.length;
     final rawCtxHits = remainingCtxK <= 0
         ? const <RagHit>[]
         : await index.retrieve(
@@ -677,10 +704,7 @@ don't exist:
         .take(remainingCtxK)
         .toList();
 
-    final orderedCtxHits = <RagHit>[
-      ...pinnedHits,
-      ...ctxHits,
-    ];
+    final orderedCtxHits = <RagHit>[...pinnedHits, ...ctxHits];
 
     // Chip SDK context — additive, from the shared per-chip corpus.
     // Queried with the symbol + repl peripheral terms so header/SVD
@@ -713,6 +737,8 @@ don't exist:
       platform: platform,
       signature: signature,
       targetArch: targetArch,
+      forwardTo: forwardTo,
+      mmioRegions: mmioRegions,
     );
     _lastComposedPrompt = prompt;
     return prompt;
@@ -791,13 +817,15 @@ don't exist:
         }
       }
       if (match == null) continue;
-      hits.add(RagHit(
-        id: nextId,
-        sourceKind: 'data_type',
-        sourceId: match.typeName,
-        text: match.definitionText,
-        score: 1.0,
-      ));
+      hits.add(
+        RagHit(
+          id: nextId,
+          sourceKind: 'data_type',
+          sourceId: match.typeName,
+          text: match.definitionText,
+          score: 1.0,
+        ),
+      );
       nextId--;
     }
     return hits;
@@ -834,13 +862,31 @@ don't exist:
     if (t.isEmpty || t == 'void') return null;
     if (t.contains('(') || t.contains(')')) return null;
     const primitives = <String>{
-      'char', 'short', 'int', 'long', 'float', 'double',
-      'unsigned', 'signed',
-      'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t',
-      'int8_t', 'int16_t', 'int32_t', 'int64_t',
-      'size_t', 'ssize_t', 'ptrdiff_t',
-      'intptr_t', 'uintptr_t',
-      'bool', '_Bool', 'byte', 'word',
+      'char',
+      'short',
+      'int',
+      'long',
+      'float',
+      'double',
+      'unsigned',
+      'signed',
+      'uint8_t',
+      'uint16_t',
+      'uint32_t',
+      'uint64_t',
+      'int8_t',
+      'int16_t',
+      'int32_t',
+      'int64_t',
+      'size_t',
+      'ssize_t',
+      'ptrdiff_t',
+      'intptr_t',
+      'uintptr_t',
+      'bool',
+      '_Bool',
+      'byte',
+      'word',
     };
     if (primitives.contains(t)) return null;
     return t;
@@ -856,6 +902,8 @@ don't exist:
     required PlatformFacts? platform,
     required FunctionSignature? signature,
     required TargetArch? targetArch,
+    ForwardingTarget? forwardTo,
+    List<MmioRegion> mmioRegions = const [],
     List<RagHit> corpusHits = const [],
   }) {
     final b = StringBuffer();
@@ -869,15 +917,20 @@ don't exist:
         ..writeln('## Architecture')
         ..writeln('CPU: ${targetArch.displayName}')
         ..writeln('Calling convention: ${targetArch.callingConventionName}')
-        ..writeln('Return register: ${targetArch.returnRegister}  '
-            '(emitted by `setReturnValue` for you)')
+        ..writeln(
+          'Return register: ${targetArch.returnRegister}  '
+          '(emitted by `setReturnValue` for you)',
+        )
         ..writeln('Return mechanism: ${targetArch.returnSnippet}')
-        ..writeln('Argument registers (in order): '
-            '${targetArch.argRegisters.join(', ')}');
+        ..writeln(
+          'Argument registers (in order): '
+          '${targetArch.argRegisters.join(', ')}',
+        );
       if (targetArch.glueModuleName.isNotEmpty) {
         b.writeln(
-            'Platform glue helper: `import ${targetArch.glueModuleName}` '
-            '(for HAL-specific arg extraction patterns)');
+          'Platform glue helper: `import ${targetArch.glueModuleName}` '
+          '(for HAL-specific arg extraction patterns)',
+        );
       }
       b.writeln();
     }
@@ -901,11 +954,12 @@ don't exist:
         // model sees `HAL_RCC_*` neighbors first when generating for
         // `HAL_RCC_OscConfig`. Cap to keep context-window pressure
         // down — the whole symbol table can be thousands of entries.
-        final ranked =
-            _rankSymbols(platform.firmwareSymbols, targetSymbol);
+        final ranked = _rankSymbols(platform.firmwareSymbols, targetSymbol);
         b
-          ..writeln('Firmware symbols (top ${ranked.length} by name '
-              'similarity to target):')
+          ..writeln(
+            'Firmware symbols (top ${ranked.length} by name '
+            'similarity to target):',
+          )
           ..writeln(ranked.join(', '))
           ..writeln();
       }
@@ -931,8 +985,7 @@ don't exist:
         // header names what the chunk is so the `# from:` citations
         // (per Grounding rule #3) have a clean label to reference.
         final header = switch (h.sourceKind) {
-          'decompilation' =>
-            '### Decompiled source (Ghidra) — ${h.sourceId}',
+          'decompilation' => '### Decompiled source (Ghidra) — ${h.sourceId}',
           'data_type' => '### Data type (Ghidra) — ${h.sourceId}',
           'data_symbol' => '### Data symbols (Ghidra) — ${h.sourceId}',
           'memory_section' => '### Memory map (Ghidra)',
@@ -991,7 +1044,15 @@ don't exist:
       if (targetCallees.isNotEmpty) {
         b.writeln('Calls: ${targetCallees.join(', ')}');
       }
+      _writeMmioEvidence(b, targetSymbol, mmioRegions);
       b.writeln();
+    }
+
+    if (forwardTo != null) {
+      // Goes after `## Target` on purpose: the register mapping Ghidra
+      // resolved is what this section tells the model to spend, so it reads
+      // the authority first and the instruction second.
+      b.writeln(forwardTo.promptSection());
     }
 
     b
@@ -999,6 +1060,56 @@ don't exist:
       ..writeln(userPrompt.trim());
 
     return b.toString();
+  }
+
+  /// Append what peripheral discovery saw this function do, when it saw
+  /// anything.
+  ///
+  /// Goes in `## Target` rather than into retrieval on purpose. Retrieval is
+  /// cosine-ranked and budgeted, so facts about *this* function would be
+  /// found if lucky; these are small, exact and already joined to the symbol,
+  /// which is the same reason Ghidra's register mapping sits here. The join
+  /// exists in the data already — a region knows which functions touched it —
+  /// and was computed nowhere.
+  ///
+  /// Corroboration, not proof. The decompilation above is the primary
+  /// evidence; this is what makes it legible when the decompilation is hard
+  /// to read.
+  static void _writeMmioEvidence(
+    StringBuffer b,
+    String symbol,
+    List<MmioRegion> regions,
+  ) {
+    for (final region in regions) {
+      if (!region.symbols.contains(symbol)) continue;
+      final mine = region.accesses.where((a) => a.symbol == symbol).toList();
+      if (mine.isEmpty) continue;
+
+      b.writeln('Drives: registers at 0x${region.base.toRadixString(16)}');
+
+      final byOffset = <int, List<MmioAccess>>{};
+      for (final a in mine) {
+        (byOffset[a.address - region.base] ??= []).add(a);
+      }
+      final offsets = byOffset.keys.toList()..sort();
+      final parts = <String>[];
+      for (final offset in offsets) {
+        final at = byOffset[offset]!;
+        final reads = at.any((a) => !a.isWrite);
+        final writes = at.any((a) => a.isWrite);
+        final notes = <String>[
+          if (reads && writes) 'R/W' else if (writes) 'W' else 'R',
+          for (final bit in {for (final a in at) ?a.testedBit})
+            'tests bit $bit',
+          if (at.any((a) => a.polled)) 'polled in a loop',
+          for (final v in {for (final a in at) ?a.writtenValue})
+            'writes 0x${v.toRadixString(16)}',
+        ];
+        final joined = notes.join(', ');
+        parts.add('+0x${offset.toRadixString(16)} ($joined)');
+      }
+      b.writeln('Registers touched: ${parts.join(', ')}');
+    }
   }
 
   /// Rank firmware symbols by name-similarity to [target] and return

@@ -42,22 +42,20 @@ class TerminalEndpoint {
 /// Read off [PlatformSpec], so it holds for any firmware with a discovered
 /// UART and is empty for firmware without one. Nothing here knows which
 /// firmware is loaded.
-final uartEndpointsProvider = Provider<List<({String peripheral, int port})>>(
-  (ref) {
-    final platform = ref.watch(
-        currentEmulatorProvider.select((e) => e?.platform));
-    if (platform == null) return const [];
-    return [
-      for (final p in platform.peripherals)
-        if (protocolOfType(p.type) == CommsClass.uart &&
-            p.endpoint is SocketBridgeEndpoint)
-          (
-            peripheral: p.name,
-            port: (p.endpoint! as SocketBridgeEndpoint).port,
-          ),
-    ];
-  },
-);
+final uartEndpointsProvider = Provider<List<({String peripheral, int port})>>((
+  ref,
+) {
+  final platform = ref.watch(
+    currentEmulatorProvider.select((e) => e?.platform),
+  );
+  if (platform == null) return const [];
+  return [
+    for (final p in platform.peripherals)
+      if (protocolOfType(p.type) == CommsClass.uart &&
+          p.endpoint is SocketBridgeEndpoint)
+        (peripheral: p.name, port: (p.endpoint! as SocketBridgeEndpoint).port),
+  ];
+});
 
 /// The live links, rebuilt whenever one attaches, detaches, or drops.
 ///
@@ -78,7 +76,8 @@ final terminalEndpointsProvider = Provider<List<TerminalEndpoint>>((ref) {
 
   // Seed from the service so the first build is right, then follow the stream.
   final service = ref.watch(commsLinkServiceProvider);
-  final live = ref.watch(liveLinksProvider).valueOrNull ??
+  final live =
+      ref.watch(liveLinksProvider).valueOrNull ??
       service.links.toList(growable: false);
   final byName = {for (final l in live) l.peripheral: l};
 
@@ -216,7 +215,10 @@ class UartTerminalController {
   /// attached, and a person typing does not want a device answering over them.
   DeviceHandler _handlerToRestore(String peripheral) {
     if (!_ownedElsewhere(peripheral)) return const SilentDeviceHandler();
-    final config = _ref.read(commsProtocolConfigProvider)[CommsClass.uart];
+    // This peripheral's own device, not its bus's: a board with two UARTs
+    // can echo one and leave the other silent, and restoring the wrong one
+    // would put a device on a link nobody asked to have one.
+    final config = _ref.read(commsDeviceConfigProvider)[peripheral];
     return config == null
         ? const SilentDeviceHandler()
         : deviceHandlerFor(config);

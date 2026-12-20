@@ -8,7 +8,6 @@ import 'package:emulator_orchestrator/services/platform/repl_renderer.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app_providers.dart';
-import 'comms_config_providers.dart';
 
 /// State of the peripheral-discovery pass for the open project.
 sealed class DiscoveryState {
@@ -58,7 +57,8 @@ class PeripheralDiscoveryController extends StateNotifier<DiscoveryState> {
     final elfHash = firmware?.elfHash;
     if (elfHash == null) {
       state = const DiscoveryFailed(
-          'Firmware not processed yet — load the call graph first.');
+        'Firmware not processed yet — load the call graph first.',
+      );
       return;
     }
     state = const DiscoveryRunning();
@@ -74,9 +74,10 @@ class PeripheralDiscoveryController extends StateNotifier<DiscoveryState> {
         await orchestrator.engineLifecycle.start();
         if (!await controller.connect()) {
           state = const DiscoveryFailed(
-              'Could not reach Renode. Discovery asks the running engine '
-              'which peripheral types it ships, so one has to be up — check '
-              'RENODE_HOST / RENODE_PORT in System Configuration.');
+            'Could not reach Renode. Discovery asks the running engine '
+            'which peripheral types it ships, so one has to be up — check '
+            'RENODE_HOST / RENODE_PORT in System Configuration.',
+          );
           return;
         }
       }
@@ -91,8 +92,9 @@ class PeripheralDiscoveryController extends StateNotifier<DiscoveryState> {
         // rather than from the Monitor: discovery runs before any machine
         // exists, so `peripherals` answers "Select active machine first."
         baseRepl: switch (emulator.baseImagePath) {
-          final String path when File(path).existsSync() =>
-            File(path).readAsStringSync(),
+          final String path when File(path).existsSync() => File(
+            path,
+          ).readAsStringSync(),
           _ => null,
         },
         // Produce the decompilation if it is not already stored. The
@@ -107,6 +109,19 @@ class PeripheralDiscoveryController extends StateNotifier<DiscoveryState> {
                 }
               },
       );
+      // Keep the regions, not just the proposals built from them. They are
+      // the only record of which registers each function drives, and discovery
+      // used to discard them the moment it had proposed something — so the
+      // hook prompt had no way to say "this function drives uart0 at
+      // 0x40004000". Written whether or not anything is accepted: the
+      // evidence is true either way.
+      final latest = _ref.read(currentEmulatorProvider);
+      if (latest != null && report.regions.isNotEmpty) {
+        _ref.read(currentEmulatorProvider.notifier).state = latest.copyWith(
+          mmioRegions: report.regions,
+        );
+        _ref.read(emulatorDirtyProvider.notifier).state = true;
+      }
       state = DiscoveryDone(report);
     } catch (e) {
       state = DiscoveryFailed('$e');
@@ -118,12 +133,7 @@ class PeripheralDiscoveryController extends StateNotifier<DiscoveryState> {
   void accept(Iterable<PeripheralInstance> peripherals) {
     final emulator = _ref.read(currentEmulatorProvider);
     if (emulator == null) return;
-    final configs = _ref.read(commsProtocolConfigProvider);
-    final endpointed = withEndpoints(
-      peripherals,
-      configs: configs,
-      existing: emulator.platform,
-    );
+    final endpointed = withEndpoints(peripherals, existing: emulator.platform);
     final base = _baseRepl(emulator);
     final platform = acceptInto(
       platform: emulator.platform,
@@ -159,5 +169,5 @@ class PeripheralDiscoveryController extends StateNotifier<DiscoveryState> {
 
 final peripheralDiscoveryProvider =
     StateNotifierProvider<PeripheralDiscoveryController, DiscoveryState>(
-  PeripheralDiscoveryController.new,
-);
+      PeripheralDiscoveryController.new,
+    );

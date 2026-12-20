@@ -1,6 +1,8 @@
 import 'package:uuid/uuid.dart';
 
 import '../../orchestrator/comms/comms_config.dart';
+import '../../orchestrator/comms/comms_session.dart' show protocolOfType;
+import '../../services/platform/mmio_extractor.dart';
 import 'call_graph.dart';
 import 'comms_assignment.dart';
 import 'hook_binding.dart';
@@ -105,6 +107,22 @@ class Emulator {
   /// not surfaced in the Comms tab.
   final Map<String, CommsAssignment> commsAssignments;
 
+  /// Register regions peripheral discovery read out of the firmware's own
+  /// driver, kept so they can be read back.
+  ///
+  /// Discovery computes these every time it runs and used to throw them away
+  /// once it had proposed peripherals from them — which meant the one place
+  /// that knows which registers a function drives could not tell anything
+  /// else. They are evidence about the firmware, and two things want them:
+  /// the hook prompt, where "this function drives uart0 at 0x40004000, reads
+  /// +0x00 and polls bit 1 of +0x04" corroborates what the decompilation
+  /// says, and the Comms tab, where it is the explanation behind a match.
+  ///
+  /// Per project rather than per firmware, like the call graph: discovery is
+  /// a thing the user ran here, and its result belongs to this project's
+  /// record of what it did.
+  final List<MmioRegion> mmioRegions;
+
   /// Per-protocol endpoint configuration: which port each bus's socket
   /// terminal is on, which host-side device is attached to it, and whether
   /// anything is attached at all.
@@ -115,7 +133,13 @@ class Emulator {
   /// when the config only picked a UDP port for a throwaway stub server and
   /// is not now that the platform *is* the artifact. Empty means "use the
   /// defaults" — see `defaultsFor`.
-  final Map<CommsClass, CommsProtocolConfig> commsConfigs;
+  /// The host-side device on each peripheral's endpoint, keyed by peripheral
+  /// name — `uart0`, `uart_generic`.
+  ///
+  /// Keyed per peripheral rather than per protocol because that is the unit
+  /// a device actually attaches to. A board with two UARTs used to get one
+  /// Attach decision for both.
+  final Map<String, CommsDeviceConfig> commsDevices;
 
   /// Peripherals this project adds on top of [baseImagePath], plus the
   /// derived `.repl` they render into.
@@ -153,7 +177,11 @@ class Emulator {
   const Emulator({
     required this.id,
     required this.name,
-    required this.createdAt, required this.modifiedAt, required this.emulationConfig, required this.uiState, this.emulatorPath,
+    required this.createdAt,
+    required this.modifiedAt,
+    required this.emulationConfig,
+    required this.uiState,
+    this.emulatorPath,
     this.elfFilePath,
     this.baseImagePath,
     this.hooks = const {},
@@ -168,7 +196,8 @@ class Emulator {
     this.synthesisResult,
     this.executedSymbols = const {},
     this.commsAssignments = const {},
-    this.commsConfigs = const {},
+    this.mmioRegions = const [],
+    this.commsDevices = const {},
     this.platform = const PlatformSpec(),
     this.lastRunInsight,
     this.roundSnapshots = const [],
@@ -202,57 +231,100 @@ class Emulator {
 
   /// Load emulator from JSON (supports both 'emulator' and legacy 'project' keys)
   factory Emulator.fromJson(Map<String, dynamic> json) {
-    final emulatorData = (json['emulator'] ?? json['project']) as Map<String, dynamic>;
+    final emulatorData =
+        (json['emulator'] ?? json['project']) as Map<String, dynamic>;
     final firmware = json['firmware'] as Map<String, dynamic>?;
     final emulation = json['emulation'] as Map<String, dynamic>?;
     final uiState = json['ui_state'] as Map<String, dynamic>?;
-    final hooks = (json['hooks'] as Map<String, dynamic>?)
-        ?.map((k, v) => MapEntry(k, v as String)) ?? {};
-    final hookPreferences = (json['hook_preferences'] as Map<String, dynamic>?)
-        ?.map((k, v) => MapEntry(k, v as int)) ?? {};
-    final hookOverrides = (json['hook_overrides'] as Map<String, dynamic>?)
-        ?.map((k, v) => MapEntry(k, v as int)) ?? {};
+    final hooks =
+        (json['hooks'] as Map<String, dynamic>?)?.map(
+          (k, v) => MapEntry(k, v as String),
+        ) ??
+        {};
+    final hookPreferences =
+        (json['hook_preferences'] as Map<String, dynamic>?)?.map(
+          (k, v) => MapEntry(k, v as int),
+        ) ??
+        {};
+    final hookOverrides =
+        (json['hook_overrides'] as Map<String, dynamic>?)?.map(
+          (k, v) => MapEntry(k, v as int),
+        ) ??
+        {};
     final hookOverrideScopes =
-        (json['hook_override_scopes'] as Map<String, dynamic>?)
-                ?.map((k, v) => MapEntry(k, v as String)) ??
-            {};
-    final hookBindings = (json['hook_bindings'] as Map<String, dynamic>?)
-            ?.map((k, v) =>
-                MapEntry(k, HookBinding.fromJson(v as Map<String, dynamic>))) ??
+        (json['hook_override_scopes'] as Map<String, dynamic>?)?.map(
+          (k, v) => MapEntry(k, v as String),
+        ) ??
+        {};
+    final hookBindings =
+        (json['hook_bindings'] as Map<String, dynamic>?)?.map(
+          (k, v) =>
+              MapEntry(k, HookBinding.fromJson(v as Map<String, dynamic>)),
+        ) ??
         <String, HookBinding>{};
-    final groupOverrides = (json['group_overrides'] as Map<String, dynamic>?)
-            ?.map((k, v) => MapEntry(
-                k,
-                GroupOverrideState.values.firstWhere(
-                  (s) => s.name == v as String,
-                  orElse: () => GroupOverrideState.forced,
-                ))) ??
+    final groupOverrides =
+        (json['group_overrides'] as Map<String, dynamic>?)?.map(
+          (k, v) => MapEntry(
+            k,
+            GroupOverrideState.values.firstWhere(
+              (s) => s.name == v as String,
+              orElse: () => GroupOverrideState.forced,
+            ),
+          ),
+        ) ??
         <String, GroupOverrideState>{};
     final metadata = json['metadata'] as Map<String, dynamic>? ?? {};
-    final documents = (json['documents'] as List<dynamic>?)
-        ?.map((d) => DocumentEntry.fromJson(d as Map<String, dynamic>))
-        .toList() ?? [];
+    final documents =
+        (json['documents'] as List<dynamic>?)
+            ?.map((d) => DocumentEntry.fromJson(d as Map<String, dynamic>))
+            .toList() ??
+        [];
     final callGraphJson = json['call_graph'] as Map<String, dynamic>?;
-    final synthesisResultJson = json['synthesis_result'] as Map<String, dynamic>?;
-    final executedSymbols = (json['executed_symbols'] as List<dynamic>?)
-        ?.map((e) => e as String)
-        .toSet() ?? <String>{};
-    final commsAssignments = (json['comms_assignments'] as Map<String, dynamic>?)
-            ?.map((k, v) =>
-                MapEntry(k, CommsAssignment.fromJson(v as Map<String, dynamic>))) ??
+    final synthesisResultJson =
+        json['synthesis_result'] as Map<String, dynamic>?;
+    final executedSymbols =
+        (json['executed_symbols'] as List<dynamic>?)
+            ?.map((e) => e as String)
+            .toSet() ??
+        <String>{};
+    final commsAssignments =
+        (json['comms_assignments'] as Map<String, dynamic>?)?.map(
+          (k, v) =>
+              MapEntry(k, CommsAssignment.fromJson(v as Map<String, dynamic>)),
+        ) ??
         <String, CommsAssignment>{};
-    final commsConfigs = json['comms_configs'] != null
-        ? commsConfigsFromJson(
-            (json['comms_configs'] as Map).cast<String, dynamic>())
-        : const <CommsClass, CommsProtocolConfig>{};
+
+    final mmioRegions = ((json['mmio_regions'] as List<dynamic>?) ?? const [])
+        .map((e) => MmioRegion.fromJson(e as Map<String, dynamic>))
+        .toList();
+
     final platform = json['platform'] != null
         ? PlatformSpec.fromJson(json['platform'] as Map<String, dynamic>)
         : const PlatformSpec();
+
+    // `comms_devices` is the current shape. `comms_configs` is the
+    // per-protocol one it replaced; a project written before the rekey is
+    // read by giving each peripheral the config its bus carried, which is
+    // what the old shape meant in every case it could express.
+    final commsDevices = switch (json) {
+      {'comms_devices': final Map<dynamic, dynamic> m} => commsDevicesFromJson(
+        m.cast<String, dynamic>(),
+      ),
+      {'comms_configs': final Map<dynamic, dynamic> legacy} =>
+        migrateProtocolConfigs(
+          legacy: legacy.cast<String, dynamic>(),
+          peripherals: [
+            for (final p in platform.peripherals)
+              (name: p.name, protocol: protocolOfType(p.type)),
+          ],
+        ),
+      _ => const <String, CommsDeviceConfig>{},
+    };
     final lastRunInsightJson =
         json['last_run_insight'] as Map<String, dynamic>?;
-    final roundSnapshots = (json['round_snapshots'] as List<dynamic>?)
-            ?.map((e) =>
-                RoundSnapshot.fromJson(e as Map<String, dynamic>))
+    final roundSnapshots =
+        (json['round_snapshots'] as List<dynamic>?)
+            ?.map((e) => RoundSnapshot.fromJson(e as Map<String, dynamic>))
             .toList() ??
         const <RoundSnapshot>[];
     final roundSnapshotCap =
@@ -276,14 +348,16 @@ class Emulator {
       hookBindings: hookBindings,
       metadata: metadata,
       documents: documents,
-      cachedCallGraph:
-          callGraphJson != null ? CallGraph.fromSerializedJson(callGraphJson) : null,
+      cachedCallGraph: callGraphJson != null
+          ? CallGraph.fromSerializedJson(callGraphJson)
+          : null,
       synthesisResult: synthesisResultJson != null
           ? SynthesizerResult.fromJson(synthesisResultJson)
           : null,
       executedSymbols: executedSymbols,
       commsAssignments: commsAssignments,
-      commsConfigs: commsConfigs,
+      mmioRegions: mmioRegions,
+      commsDevices: commsDevices,
       platform: platform,
       lastRunInsight: lastRunInsightJson != null
           ? LastRunInsight.fromJson(lastRunInsightJson)
@@ -295,45 +369,47 @@ class Emulator {
 
   /// Convert emulator to JSON for saving
   Map<String, dynamic> toJson() => {
-      'version': '1.0',
-      'emulator': {
-        'id': id,
-        'name': name,
-        'created_at': createdAt.toIso8601String(),
-        'modified_at': modifiedAt.toIso8601String(),
-      },
-      'firmware': {
-        'elf_file': elfFilePath,
-        'base_image': baseImagePath,
-      },
-      'emulation': emulationConfig.toJson(),
-      if (hooks.isNotEmpty) 'hooks': hooks,
-      if (hookPreferences.isNotEmpty) 'hook_preferences': hookPreferences,
-      if (hookOverrides.isNotEmpty) 'hook_overrides': hookOverrides,
-      if (hookOverrideScopes.isNotEmpty)
-        'hook_override_scopes': hookOverrideScopes,
-      if (groupOverrides.isNotEmpty)
-        'group_overrides':
-            groupOverrides.map((k, v) => MapEntry(k, v.name)),
-      if (hookBindings.isNotEmpty)
-        'hook_bindings':
-            hookBindings.map((k, v) => MapEntry(k, v.toJson())),
-      if (documents.isNotEmpty) 'documents': documents.map((d) => d.toJson()).toList(),
-      if (cachedCallGraph != null) 'call_graph': cachedCallGraph!.toJson(),
-      if (synthesisResult != null) 'synthesis_result': synthesisResult!.toJson(),
-      if (executedSymbols.isNotEmpty) 'executed_symbols': executedSymbols.toList(),
-      if (commsAssignments.isNotEmpty)
-        'comms_assignments': commsAssignments.map((k, v) => MapEntry(k, v.toJson())),
-      if (commsConfigs.isNotEmpty) 'comms_configs': commsConfigsToJson(commsConfigs),
-      if (!platform.isEmpty) 'platform': platform.toJson(),
-      if (lastRunInsight != null) 'last_run_insight': lastRunInsight!.toJson(),
-      if (roundSnapshots.isNotEmpty)
-        'round_snapshots': roundSnapshots.map((s) => s.toJson()).toList(),
-      if (roundSnapshotCap != defaultSnapshotCap)
-        'round_snapshot_cap': roundSnapshotCap,
-      'ui_state': uiState.toJson(),
-      'metadata': metadata,
-    };
+    'version': '1.0',
+    'emulator': {
+      'id': id,
+      'name': name,
+      'created_at': createdAt.toIso8601String(),
+      'modified_at': modifiedAt.toIso8601String(),
+    },
+    'firmware': {'elf_file': elfFilePath, 'base_image': baseImagePath},
+    'emulation': emulationConfig.toJson(),
+    if (hooks.isNotEmpty) 'hooks': hooks,
+    if (hookPreferences.isNotEmpty) 'hook_preferences': hookPreferences,
+    if (hookOverrides.isNotEmpty) 'hook_overrides': hookOverrides,
+    if (hookOverrideScopes.isNotEmpty)
+      'hook_override_scopes': hookOverrideScopes,
+    if (groupOverrides.isNotEmpty)
+      'group_overrides': groupOverrides.map((k, v) => MapEntry(k, v.name)),
+    if (hookBindings.isNotEmpty)
+      'hook_bindings': hookBindings.map((k, v) => MapEntry(k, v.toJson())),
+    if (documents.isNotEmpty)
+      'documents': documents.map((d) => d.toJson()).toList(),
+    if (cachedCallGraph != null) 'call_graph': cachedCallGraph!.toJson(),
+    if (synthesisResult != null) 'synthesis_result': synthesisResult!.toJson(),
+    if (executedSymbols.isNotEmpty)
+      'executed_symbols': executedSymbols.toList(),
+    if (commsAssignments.isNotEmpty)
+      'comms_assignments': commsAssignments.map(
+        (k, v) => MapEntry(k, v.toJson()),
+      ),
+    if (mmioRegions.isNotEmpty)
+      'mmio_regions': mmioRegions.map((r) => r.toJson()).toList(),
+    if (commsDevices.isNotEmpty)
+      'comms_devices': commsDevicesToJson(commsDevices),
+    if (!platform.isEmpty) 'platform': platform.toJson(),
+    if (lastRunInsight != null) 'last_run_insight': lastRunInsight!.toJson(),
+    if (roundSnapshots.isNotEmpty)
+      'round_snapshots': roundSnapshots.map((s) => s.toJson()).toList(),
+    if (roundSnapshotCap != defaultSnapshotCap)
+      'round_snapshot_cap': roundSnapshotCap,
+    'ui_state': uiState.toJson(),
+    'metadata': metadata,
+  };
 
   /// Create a copy with updated fields
   Emulator copyWith({
@@ -360,44 +436,48 @@ class Emulator {
     bool clearSynthesisResult = false,
     Set<String>? executedSymbols,
     Map<String, CommsAssignment>? commsAssignments,
-    Map<CommsClass, CommsProtocolConfig>? commsConfigs,
+    List<MmioRegion>? mmioRegions,
+    Map<String, CommsDeviceConfig>? commsDevices,
     PlatformSpec? platform,
     LastRunInsight? lastRunInsight,
     bool clearLastRunInsight = false,
     List<RoundSnapshot>? roundSnapshots,
     int? roundSnapshotCap,
   }) => Emulator(
-      id: id ?? this.id,
-      name: name ?? this.name,
-      emulatorPath: emulatorPath ?? this.emulatorPath,
-      createdAt: createdAt ?? this.createdAt,
-      modifiedAt: modifiedAt ?? this.modifiedAt,
-      elfFilePath: elfFilePath ?? this.elfFilePath,
-      baseImagePath: baseImagePath ?? this.baseImagePath,
-      emulationConfig: emulationConfig ?? this.emulationConfig,
-      uiState: uiState ?? this.uiState,
-      hooks: hooks ?? this.hooks,
-      hookPreferences: hookPreferences ?? this.hookPreferences,
-      hookOverrides: hookOverrides ?? this.hookOverrides,
-      hookOverrideScopes: hookOverrideScopes ?? this.hookOverrideScopes,
-      groupOverrides: groupOverrides ?? this.groupOverrides,
-      hookBindings: hookBindings ?? this.hookBindings,
-      metadata: metadata ?? this.metadata,
-      documents: documents ?? this.documents,
-      cachedCallGraph:
-          clearCachedCallGraph ? null : (cachedCallGraph ?? this.cachedCallGraph),
-      synthesisResult:
-          clearSynthesisResult ? null : (synthesisResult ?? this.synthesisResult),
-      executedSymbols: executedSymbols ?? this.executedSymbols,
-      commsAssignments: commsAssignments ?? this.commsAssignments,
-      commsConfigs: commsConfigs ?? this.commsConfigs,
-      platform: platform ?? this.platform,
-      lastRunInsight: clearLastRunInsight
-          ? null
-          : (lastRunInsight ?? this.lastRunInsight),
-      roundSnapshots: roundSnapshots ?? this.roundSnapshots,
-      roundSnapshotCap: roundSnapshotCap ?? this.roundSnapshotCap,
-    );
+    id: id ?? this.id,
+    name: name ?? this.name,
+    emulatorPath: emulatorPath ?? this.emulatorPath,
+    createdAt: createdAt ?? this.createdAt,
+    modifiedAt: modifiedAt ?? this.modifiedAt,
+    elfFilePath: elfFilePath ?? this.elfFilePath,
+    baseImagePath: baseImagePath ?? this.baseImagePath,
+    emulationConfig: emulationConfig ?? this.emulationConfig,
+    uiState: uiState ?? this.uiState,
+    hooks: hooks ?? this.hooks,
+    hookPreferences: hookPreferences ?? this.hookPreferences,
+    hookOverrides: hookOverrides ?? this.hookOverrides,
+    hookOverrideScopes: hookOverrideScopes ?? this.hookOverrideScopes,
+    groupOverrides: groupOverrides ?? this.groupOverrides,
+    hookBindings: hookBindings ?? this.hookBindings,
+    metadata: metadata ?? this.metadata,
+    documents: documents ?? this.documents,
+    cachedCallGraph: clearCachedCallGraph
+        ? null
+        : (cachedCallGraph ?? this.cachedCallGraph),
+    synthesisResult: clearSynthesisResult
+        ? null
+        : (synthesisResult ?? this.synthesisResult),
+    executedSymbols: executedSymbols ?? this.executedSymbols,
+    commsAssignments: commsAssignments ?? this.commsAssignments,
+    mmioRegions: mmioRegions ?? this.mmioRegions,
+    commsDevices: commsDevices ?? this.commsDevices,
+    platform: platform ?? this.platform,
+    lastRunInsight: clearLastRunInsight
+        ? null
+        : (lastRunInsight ?? this.lastRunInsight),
+    roundSnapshots: roundSnapshots ?? this.roundSnapshots,
+    roundSnapshotCap: roundSnapshotCap ?? this.roundSnapshotCap,
+  );
 
   /// Most recent snapshot, or null when the auto-tune history is
   /// empty.
@@ -418,10 +498,9 @@ class Emulator {
   /// a singleton — each round's snapshot pairs with a unique run ID
   /// — but the list shape leaves room for future branch-and-explore
   /// where multiple snapshots could share a baseline run.
-  List<RoundSnapshot> snapshotsForRunId(String runId) =>
-      roundSnapshots
-          .where((s) => s.synthesizerRunId == runId)
-          .toList(growable: false);
+  List<RoundSnapshot> snapshotsForRunId(String runId) => roundSnapshots
+      .where((s) => s.synthesizerRunId == runId)
+      .toList(growable: false);
 
   /// Append [snapshot] to [roundSnapshots], FIFO-pruning to
   /// [roundSnapshotCap]. Returns a copy of this [Emulator] with the
@@ -463,16 +542,16 @@ class DocumentEntry {
   });
 
   factory DocumentEntry.fromJson(Map<String, dynamic> json) => DocumentEntry(
-      filename: json['filename'] as String,
-      displayName: json['display_name'] as String? ?? json['filename'] as String,
-      addedAt: DateTime.parse(json['added_at'] as String),
-    );
+    filename: json['filename'] as String,
+    displayName: json['display_name'] as String? ?? json['filename'] as String,
+    addedAt: DateTime.parse(json['added_at'] as String),
+  );
 
   Map<String, dynamic> toJson() => {
-      'filename': filename,
-      'display_name': displayName,
-      'added_at': addedAt.toIso8601String(),
-    };
+    'filename': filename,
+    'display_name': displayName,
+    'added_at': addedAt.toIso8601String(),
+  };
 }
 
 /// Emulation configuration settings
@@ -504,26 +583,32 @@ class EmulationConfig {
 
   factory EmulationConfig.defaults() => const EmulationConfig();
 
-  factory EmulationConfig.fromJson(Map<String, dynamic> json) => EmulationConfig(
-    vectorTableOffset: json['vector_table_offset'] as String?,
-      startFrom: json['start_from'] as String?,
-      endAt: (json['end_at'] as List<dynamic>?)
-              ?.map((e) => e as String)
-              .toList() ??
-          [],
-      pauseOnUnhandled: json['pause_on_unhandled'] as bool? ?? true,
-      memoryMapPath: json['memory_map'] as String?,
-    initCommands: (json['init_commands'] as List<dynamic>?)?.map((e) => e as String).toList() ?? [],
-    );
+  factory EmulationConfig.fromJson(Map<String, dynamic> json) =>
+      EmulationConfig(
+        vectorTableOffset: json['vector_table_offset'] as String?,
+        startFrom: json['start_from'] as String?,
+        endAt:
+            (json['end_at'] as List<dynamic>?)
+                ?.map((e) => e as String)
+                .toList() ??
+            [],
+        pauseOnUnhandled: json['pause_on_unhandled'] as bool? ?? true,
+        memoryMapPath: json['memory_map'] as String?,
+        initCommands:
+            (json['init_commands'] as List<dynamic>?)
+                ?.map((e) => e as String)
+                .toList() ??
+            [],
+      );
 
   Map<String, dynamic> toJson() => {
     'vector_table_offset': vectorTableOffset,
-      'start_from': startFrom,
-      'end_at': endAt,
-      'pause_on_unhandled': pauseOnUnhandled,
-      'memory_map': memoryMapPath,
+    'start_from': startFrom,
+    'end_at': endAt,
+    'pause_on_unhandled': pauseOnUnhandled,
+    'memory_map': memoryMapPath,
     'init_commands': initCommands,
-    };
+  };
 
   EmulationConfig copyWith({
     String? vectorTableOffset,
@@ -533,13 +618,13 @@ class EmulationConfig {
     String? memoryMapPath,
     List<String>? initCommands,
   }) => EmulationConfig(
-        vectorTableOffset: vectorTableOffset ?? this.vectorTableOffset,
-      startFrom: startFrom ?? this.startFrom,
-      endAt: endAt ?? this.endAt,
-      pauseOnUnhandled: pauseOnUnhandled ?? this.pauseOnUnhandled,
-      memoryMapPath: memoryMapPath ?? this.memoryMapPath,
+    vectorTableOffset: vectorTableOffset ?? this.vectorTableOffset,
+    startFrom: startFrom ?? this.startFrom,
+    endAt: endAt ?? this.endAt,
+    pauseOnUnhandled: pauseOnUnhandled ?? this.pauseOnUnhandled,
+    memoryMapPath: memoryMapPath ?? this.memoryMapPath,
     initCommands: initCommands ?? this.initCommands,
-    );
+  );
 }
 
 /// UI state for restoring workspace appearance
@@ -562,24 +647,24 @@ class UiState {
   factory UiState.defaults() => const UiState();
 
   factory UiState.fromJson(Map<String, dynamic> json) => UiState(
-      leftSidebarExpanded: json['left_sidebar_expanded'] as bool? ?? true,
-      rightSidebarExpanded: json['right_sidebar_expanded'] as bool? ?? true,
-      selectedSymbol: json['selected_symbol'] as String?,
-    );
+    leftSidebarExpanded: json['left_sidebar_expanded'] as bool? ?? true,
+    rightSidebarExpanded: json['right_sidebar_expanded'] as bool? ?? true,
+    selectedSymbol: json['selected_symbol'] as String?,
+  );
 
   Map<String, dynamic> toJson() => {
-      'left_sidebar_expanded': leftSidebarExpanded,
-      'right_sidebar_expanded': rightSidebarExpanded,
-      'selected_symbol': selectedSymbol,
-    };
+    'left_sidebar_expanded': leftSidebarExpanded,
+    'right_sidebar_expanded': rightSidebarExpanded,
+    'selected_symbol': selectedSymbol,
+  };
 
   UiState copyWith({
     bool? leftSidebarExpanded,
     bool? rightSidebarExpanded,
     String? selectedSymbol,
   }) => UiState(
-      leftSidebarExpanded: leftSidebarExpanded ?? this.leftSidebarExpanded,
-      rightSidebarExpanded: rightSidebarExpanded ?? this.rightSidebarExpanded,
-      selectedSymbol: selectedSymbol ?? this.selectedSymbol,
-    );
+    leftSidebarExpanded: leftSidebarExpanded ?? this.leftSidebarExpanded,
+    rightSidebarExpanded: rightSidebarExpanded ?? this.rightSidebarExpanded,
+    selectedSymbol: selectedSymbol ?? this.selectedSymbol,
+  );
 }

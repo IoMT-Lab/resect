@@ -70,8 +70,29 @@ class MmioAccess {
     this.polled = false,
   });
 
+  Map<String, dynamic> toJson() => {
+    'address': address,
+    'symbol': symbol,
+    'is_write': isWrite,
+    if (writtenValue != null) 'written_value': writtenValue,
+    if (testedBit != null) 'tested_bit': testedBit,
+    if (polled) 'polled': true,
+  };
+
+  /// Tolerant: a row this build cannot read degrades rather than making the
+  /// whole project fail to open. Evidence is worth less than the project.
+  factory MmioAccess.fromJson(Map<String, dynamic> json) => MmioAccess(
+    address: (json['address'] as num?)?.toInt() ?? 0,
+    symbol: json['symbol'] as String? ?? '',
+    isWrite: json['is_write'] as bool? ?? false,
+    writtenValue: (json['written_value'] as num?)?.toInt(),
+    testedBit: (json['tested_bit'] as num?)?.toInt(),
+    polled: json['polled'] as bool? ?? false,
+  );
+
   @override
-  String toString() => 'MmioAccess(0x${address.toRadixString(16)}, '
+  String toString() =>
+      'MmioAccess(0x${address.toRadixString(16)}, '
       '${isWrite ? 'W' : 'R'}'
       '${writtenValue != null ? '=0x${writtenValue!.toRadixString(16)}' : ''}'
       '${testedBit != null ? ', bit $testedBit' : ''}'
@@ -90,23 +111,36 @@ class MmioRegion {
 
   const MmioRegion({required this.base, required this.accesses});
 
+  Map<String, dynamic> toJson() => {
+    'base': base,
+    'accesses': accesses.map((a) => a.toJson()).toList(),
+  };
+
+  factory MmioRegion.fromJson(Map<String, dynamic> json) => MmioRegion(
+    base: (json['base'] as num?)?.toInt() ?? 0,
+    accesses: ((json['accesses'] as List<dynamic>?) ?? const [])
+        .map((e) => MmioAccess.fromJson(e as Map<String, dynamic>))
+        .toList(),
+  );
+
   /// Offsets from [base], which is what a register map is matched against.
-  Set<int> get offsets =>
-      accesses.map((a) => a.address - base).toSet();
+  Set<int> get offsets => accesses.map((a) => a.address - base).toSet();
 
   Set<String> get symbols => accesses.map((a) => a.symbol).toSet();
 
   /// Offsets the driver only ever reads — candidate status/data-in registers.
   Set<int> get readOnlyOffsets {
-    final written = accesses.where((a) => a.isWrite).map((a) => a.address - base).toSet();
+    final written = accesses
+        .where((a) => a.isWrite)
+        .map((a) => a.address - base)
+        .toSet();
     return offsets.difference(written);
   }
 
   /// How far the touched registers reach past [base], in bytes. Used to size
   /// a `RegisterShim` to what the firmware actually uses rather than to an
   /// assumed page.
-  int get span =>
-      offsets.reduce((a, b) => a > b ? a : b) + _accessWidth;
+  int get span => offsets.reduce((a, b) => a > b ? a : b) + _accessWidth;
 
   /// Bits the driver polls, keyed by offset. The discriminator between
   /// peripherals with identical offsets.
@@ -134,11 +168,11 @@ final _castRef = RegExp(r'\*\s*\(\s*\w+\s*\*\s*\)\s*0x([0-9a-fA-F]{6,8})');
 /// `_DAT_x << 0x1f < 0` — shift a bit into the sign position and test it.
 /// On 32-bit values a shift of N tests bit `31 - N`.
 final _shiftTest = RegExp(
-    r'_?DAT_([0-9a-fA-F]{6,8})\s*<<\s*(0x[0-9a-fA-F]+|\d+)\s*<\s*0');
+  r'_?DAT_([0-9a-fA-F]{6,8})\s*<<\s*(0x[0-9a-fA-F]+|\d+)\s*<\s*0',
+);
 
 /// A write: the reference is the assignment target.
-final _write = RegExp(
-    r'\b_?DAT_([0-9a-fA-F]{6,8})\s*=\s*([^=;][^;]*);');
+final _write = RegExp(r'\b_?DAT_([0-9a-fA-F]{6,8})\s*=\s*([^=;][^;]*);');
 
 int? _parseInt(String s) {
   final t = s.trim();
@@ -164,12 +198,14 @@ List<MmioAccess> extractAccesses({
     if (isMemory(addr)) continue;
     final rhs = m.group(2)!.trim();
     seenWrite.add(addr);
-    out.add(MmioAccess(
-      address: addr,
-      symbol: symbol,
-      isWrite: true,
-      writtenValue: _parseInt(rhs),
-    ));
+    out.add(
+      MmioAccess(
+        address: addr,
+        symbol: symbol,
+        isWrite: true,
+        writtenValue: _parseInt(rhs),
+      ),
+    );
   }
 
   // Bit tests — these are reads, and they carry the polled-bit evidence.
@@ -181,15 +217,17 @@ List<MmioAccess> extractAccesses({
       if (isMemory(addr)) continue;
       final shift = _parseInt(m.group(2)!) ?? 0;
       // A `do { } while (...)` or `while (...)` spins on the register.
-      final looped = line.contains('while') ||
-          (i > 0 && lines[i - 1].contains('do'));
-      out.add(MmioAccess(
-        address: addr,
-        symbol: symbol,
-        isWrite: false,
-        testedBit: 31 - shift,
-        polled: looped,
-      ));
+      final looped =
+          line.contains('while') || (i > 0 && lines[i - 1].contains('do'));
+      out.add(
+        MmioAccess(
+          address: addr,
+          symbol: symbol,
+          isWrite: false,
+          testedBit: 31 - shift,
+          polled: looped,
+        ),
+      );
     }
   }
 
@@ -291,8 +329,7 @@ List<MmioRegion> extractRegions(
 }) {
   final all = <MmioAccess>[];
   for (final e in decompilationsBySymbol.entries) {
-    all.addAll(
-        extractAccesses(symbol: e.key, source: e.value, mapped: mapped));
+    all.addAll(extractAccesses(symbol: e.key, source: e.value, mapped: mapped));
   }
   return groupIntoRegions(all);
 }

@@ -11,11 +11,11 @@ import 'package:flutter/foundation.dart';
 /// UI's counterpart of the CLI's comms stanza, built on the shared
 /// [startCommsSession].
 ///
-/// The tab's configs are merged over the defaults **per protocol**. They used
-/// to win wholesale: if any one protocol was switched on, the whole tab's
-/// configs replaced the defaults, and otherwise the defaults replaced the
-/// whole tab — so switching UART on silently moved the I2C port, and
-/// switching nothing on discarded a port the user had typed.
+/// There is nothing to merge any more. The configs are per peripheral and a
+/// peripheral with no entry has no device, so "the defaults" and "the saved
+/// configs" are the same statement. The merge this replaced resolved whole
+/// protocols against a default set, which is how switching UART on used to
+/// silently move the I2C port.
 ///
 /// [release] detaches only the links this scope made, so it can coexist with
 /// anything else driving the app-lifetime [CommsLinkService].
@@ -25,7 +25,7 @@ class CommsSessionScope {
   final CommsLinkService _links;
   final CommsSessionResult _result;
 
-  Map<CommsClass, CommsProtocolConfig> get configs => _result.configs;
+  Map<String, CommsDeviceConfig> get configs => _result.configs;
   Map<CommsClass, CommsProtocolStatus> get status => _result.status;
 
   /// Peripheral names this scope attached a host-side device to.
@@ -33,16 +33,12 @@ class CommsSessionScope {
 
   static Future<CommsSessionScope> acquire({
     required Emulator emulator,
-    required Map<CommsClass, CommsProtocolConfig> tabConfigs,
+    required Map<String, CommsDeviceConfig> tabConfigs,
     required CommsLinkService links,
   }) async {
-    final configs = resolveCommsConfigs(
-      classes: const {CommsClass.i2c, CommsClass.uart, CommsClass.spi},
-      overrides: tabConfigs,
-    );
     final result = await startCommsSession(
       emulator: emulator,
-      configs: configs,
+      configs: tabConfigs,
       links: links,
       log: debugPrint,
     );

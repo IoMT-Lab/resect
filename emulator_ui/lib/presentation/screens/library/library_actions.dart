@@ -7,6 +7,7 @@ import 'package:emulator_orchestrator/data/models/emulator.dart';
 import 'package:emulator_orchestrator/data/models/hook_binding.dart';
 import 'package:emulator_orchestrator/data/models/rag_index_status.dart';
 import 'package:emulator_orchestrator/services/analysis/call_graph_guard.dart';
+import 'package:emulator_orchestrator/services/comms/forwarding_target.dart';
 import 'package:emulator_orchestrator/services/hooks/hook_binding_seeder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -80,7 +81,9 @@ Future<void> openEmulator(
   var emulatorPath = path;
   if (emulatorPath == null) {
     if (!context.mounted) return;
-    emulatorPath = await ref.read(fileSelectorProvider).openFile(
+    emulatorPath = await ref
+        .read(fileSelectorProvider)
+        .openFile(
           dialogTitle: 'Open Emulator',
           extensions: ['emu', 'emproj'],
           initialDirectory: AppPaths.projectsDir,
@@ -109,12 +112,14 @@ Future<void> openEmulator(
   stderr.writeln('[openEmulator] loading $emulatorPath');
   try {
     var emulator = await repository.loadEmulator(emulatorPath);
-    stderr.writeln('[openEmulator] loaded; overrides=${emulator.hookOverrides.length} '
-        'prefs=${emulator.hookPreferences.length} '
-        'bindings=${emulator.hookBindings.length} '
-        'hooks=${emulator.hooks.length} '
-        'commsAssignments=${emulator.commsAssignments.length} '
-        'elfFilePath=${emulator.elfFilePath}');
+    stderr.writeln(
+      '[openEmulator] loaded; overrides=${emulator.hookOverrides.length} '
+      'prefs=${emulator.hookPreferences.length} '
+      'bindings=${emulator.hookBindings.length} '
+      'hooks=${emulator.hooks.length} '
+      'commsAssignments=${emulator.commsAssignments.length} '
+      'elfFilePath=${emulator.elfFilePath}',
+    );
 
     // Trust the persisted call graph only if its sha256 stamp matches
     // the project's firmware bytes. A mismatched, unstamped (pre-stamp
@@ -130,15 +135,19 @@ Future<void> openEmulator(
         try {
           matches = await callGraphMatchesElf(persistedGraph, elf);
         } on FileSystemException catch (e) {
-          stderr.writeln('[openEmulator] cannot validate call graph '
-              '(${e.message}: ${e.path}); stripping it.');
+          stderr.writeln(
+            '[openEmulator] cannot validate call graph '
+            '(${e.message}: ${e.path}); stripping it.',
+          );
         }
       }
       if (!matches) {
-        stderr.writeln('[openEmulator] stripping cached call graph: stamp '
-            '${persistedGraph.elfHash ?? '(unstamped)'} does not match '
-            'firmware $elf (graph extracted from ${persistedGraph.elfPath}). '
-            'It will be re-extracted.');
+        stderr.writeln(
+          '[openEmulator] stripping cached call graph: stamp '
+          '${persistedGraph.elfHash ?? '(unstamped)'} does not match '
+          'firmware $elf (graph extracted from ${persistedGraph.elfPath}). '
+          'It will be re-extracted.',
+        );
         emulator = emulator.copyWith(clearCachedCallGraph: true);
       }
     }
@@ -171,15 +180,20 @@ Future<void> openEmulator(
       overrides: emulator.hookOverrides,
       overrideScopes: emulator.hookOverrideScopes,
     );
-    stderr.writeln('[openEmulator] before _seedClassifierBindings; '
-        'bindings so far: ${bindings.length}');
+    stderr.writeln(
+      '[openEmulator] before _seedClassifierBindings; '
+      'bindings so far: ${bindings.length}',
+    );
     await _seedClassifierBindings(
       container,
       bindings,
       elfFilePath: emulator.elfFilePath,
+      emulator: emulator,
     );
-    stderr.writeln('[openEmulator] after _seedClassifierBindings; '
-        'bindings now: ${bindings.length}');
+    stderr.writeln(
+      '[openEmulator] after _seedClassifierBindings; '
+      'bindings now: ${bindings.length}',
+    );
     container.read(hookBindingsProvider.notifier).state = bindings;
     if (bindings.length != emulator.hookBindings.length) {
       // New bindings were back-filled or seeded; mark the project
@@ -187,8 +201,8 @@ Future<void> openEmulator(
       // autosave directly here — the user may want to inspect first.)
       container.read(emulatorDirtyProvider.notifier).state = true;
     }
-    container.read(hookedSymbolsProvider.notifier).state =
-        emulator.hooks.keys.toSet();
+    container.read(hookedSymbolsProvider.notifier).state = emulator.hooks.keys
+        .toSet();
     container.read(autosaveControllerProvider).restoreArtifacts(emulator);
 
     // Refresh the RAG card's status from the on-disk index for the
@@ -200,8 +214,8 @@ Future<void> openEmulator(
     // openEmulator runs across widget rebuilds.
     final ragIndex = container.read(ragIndexProvider);
     if (ragIndex != null) {
-      container.read(ragIndexStatusProvider.notifier).state =
-          ragIndex.statusSnapshot(emulator);
+      container.read(ragIndexStatusProvider.notifier).state = ragIndex
+          .statusSnapshot(emulator);
     }
 
     await repository.addToRecentEmulators(emulatorPath, emulator.name);
@@ -216,9 +230,9 @@ Future<void> openEmulator(
     container.read(ragIndexStatusProvider.notifier).state =
         RagIndexStatus.empty;
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to load emulator: $e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed to load emulator: $e')));
     }
   }
 }
@@ -232,10 +246,16 @@ Future<void> openEmulator(
 /// are absent. Errors from hashing/reading the ELF are swallowed with
 /// a debug log so a missing or moved firmware file never blocks
 /// project open.
+/// Comms symbols on a bus served by a generic device are left alone here.
+/// Open passes no author, and the seeder leaves such a symbol unbound rather
+/// than letting the rule engine stub it — authoring one is a model call, and
+/// a model call has no business holding up a window. It happens when the user
+/// presses *Perform comms mapping* in the Comms tab.
 Future<void> _seedClassifierBindings(
   ProviderContainer container,
   Map<String, HookBinding> bindings, {
   required String? elfFilePath,
+  required Emulator emulator,
 }) async {
   if (elfFilePath == null || elfFilePath.isEmpty) return;
 
@@ -244,8 +264,10 @@ Future<void> _seedClassifierBindings(
   try {
     elfHash = await service.hashElfFile(elfFilePath);
   } catch (e) {
-    debugPrint('[openEmulator] classifier seed skipped — '
-        'hashElfFile failed: $e');
+    debugPrint(
+      '[openEmulator] classifier seed skipped — '
+      'hashElfFile failed: $e',
+    );
     return;
   }
 
@@ -263,17 +285,24 @@ Future<void> _seedClassifierBindings(
     bindings: bindings,
   );
   if (upgraded > 0) {
-    debugPrint('[openEmulator] migrated $upgraded classifier '
-        'binding${upgraded == 1 ? '' : 's'} with missing scope');
+    debugPrint(
+      '[openEmulator] migrated $upgraded classifier '
+      'binding${upgraded == 1 ? '' : 's'} with missing scope',
+    );
   }
+
   final seeded = await seeder.seedBindingsForElf(
     elfHash: elfHash,
     skipSymbols: bindings.keys.toSet(),
+    commsAssignments: emulator.commsAssignments,
+    forwardTargets: forwardingTargetsIn(emulator.platform),
   );
   if (seeded.isEmpty) return;
-  bindings.addAll(seeded);
-  debugPrint('[openEmulator] seeded ${seeded.length} classifier '
-      'binding${seeded.length == 1 ? '' : 's'}');
+  bindings.addAll(seeded.bindings);
+  debugPrint(
+    '[openEmulator] seeded ${seeded.bindings.length} '
+    'binding${seeded.bindings.length == 1 ? '' : 's'}',
+  );
 }
 
 /// Write a fidelity-1.0 binding for any (symbol → artifact) pair the
@@ -327,8 +356,10 @@ Future<Map<String, HookBinding>> _backfillBindingsForUserReplacements(
     added++;
   }
   if (added > 0) {
-    debugPrint('[openEmulator] back-filled $added user-Replacement '
-        'binding${added == 1 ? '' : 's'} at fidelity 1.0');
+    debugPrint(
+      '[openEmulator] back-filled $added user-Replacement '
+      'binding${added == 1 ? '' : 's'} at fidelity 1.0',
+    );
   }
   return bindings;
 }
@@ -348,14 +379,18 @@ Future<bool> saveEmulator(BuildContext context, WidgetRef ref) async {
   }
 
   final repository = container.read(emulatorRepositoryProvider);
-  final updated =
-      container.read(autosaveControllerProvider).gatherState(emulator);
+  final updated = container
+      .read(autosaveControllerProvider)
+      .gatherState(emulator);
 
   try {
     await repository.saveEmulator(updated, emulator.emulatorPath!);
     container.read(currentEmulatorProvider.notifier).state = updated;
     container.read(emulatorDirtyProvider.notifier).state = false;
-    await repository.addToRecentEmulators(emulator.emulatorPath!, emulator.name);
+    await repository.addToRecentEmulators(
+      emulator.emulatorPath!,
+      emulator.name,
+    );
     container.invalidate(recentEmulatorsProvider);
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -368,9 +403,9 @@ Future<bool> saveEmulator(BuildContext context, WidgetRef ref) async {
       ..writeln('[saveEmulator] FAILED: $e')
       ..writeln(st.toString());
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to save emulator: $e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed to save emulator: $e')));
     }
     return false;
   }
@@ -387,7 +422,9 @@ Future<bool> saveEmulatorAs(BuildContext context, WidgetRef ref) async {
   // first run.
   await AppPaths.ensureProjectsDir();
 
-  final result = await container.read(fileSelectorProvider).saveFile(
+  final result = await container
+      .read(fileSelectorProvider)
+      .saveFile(
         dialogTitle: 'Save Emulator As',
         suggestedName: '${emulator.name}${AppConstants.emulatorFileExtension}',
         initialDirectory: AppPaths.projectsDir,
@@ -412,9 +449,9 @@ Future<bool> saveEmulatorAs(BuildContext context, WidgetRef ref) async {
     await repository.addToRecentEmulators(savePath, emulator.name);
     container.invalidate(recentEmulatorsProvider);
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Saved: $savePath')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Saved: $savePath')));
     }
     return true;
   } catch (e, st) {
@@ -422,9 +459,9 @@ Future<bool> saveEmulatorAs(BuildContext context, WidgetRef ref) async {
       ..writeln('[saveEmulatorAs] FAILED: $e')
       ..writeln(st.toString());
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to save emulator: $e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed to save emulator: $e')));
     }
     return false;
   }
@@ -446,9 +483,9 @@ Future<void> closeEmulator(BuildContext context, WidgetRef ref) async {
 /// Resolve the path that "Save" would use for a never-saved emulator —
 /// used in disabled-button hover tooltips and similar copy.
 String defaultSavePathFor(Emulator emulator) => p.join(
-    AppPaths.projectsDir,
-    '${emulator.name}${AppConstants.emulatorFileExtension}',
-  );
+  AppPaths.projectsDir,
+  '${emulator.name}${AppConstants.emulatorFileExtension}',
+);
 
 /// Prompt the user for a file, copy it into the emulator's documents
 /// directory, and attach it to [currentEmulatorProvider]. The repository
@@ -458,9 +495,9 @@ Future<void> addDocumentToEmulator(BuildContext context, WidgetRef ref) async {
   final emulator = container.read(currentEmulatorProvider);
   if (emulator == null) return;
 
-  final sourcePath = await container.read(fileSelectorProvider).openFile(
-        dialogTitle: 'Add document to project',
-      );
+  final sourcePath = await container
+      .read(fileSelectorProvider)
+      .openFile(dialogTitle: 'Add document to project');
   if (sourcePath == null) return;
   if (!context.mounted) return;
 
@@ -479,9 +516,9 @@ Future<void> addDocumentToEmulator(BuildContext context, WidgetRef ref) async {
       ..writeln('[addDocumentToEmulator] FAILED: $e')
       ..writeln(st.toString());
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to add document: $e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed to add document: $e')));
     }
   }
 }
@@ -537,9 +574,9 @@ Future<void> removeDocumentFromEmulator(
       ..writeln('[removeDocumentFromEmulator] FAILED: $e')
       ..writeln(st.toString());
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to remove document: $e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed to remove document: $e')));
     }
   }
 }
@@ -569,9 +606,9 @@ Future<void> openDocument(
       ..writeln('[openDocument] FAILED: $e')
       ..writeln(st.toString());
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to open document: $e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed to open document: $e')));
     }
   }
 }
@@ -620,43 +657,44 @@ Future<void> rebuildRagIndex(BuildContext context, WidgetRef ref) async {
   // Ghidra-derived program facts (decompilation / data types /
   // data symbols / memory map). Null when no ELF is loaded yet —
   // the RAG side just skips its Ghidra pass in that case.
-  final elfHash =
-      ref.read(artifactProcessingProvider).valueOrNull?.elfHash;
-  _activeRagRebuild = index.rebuildFor(emulator, elfHash: elfHash).listen(
-    (event) {
-      statusNotifier.state = RagIndexStatus(
-        lastBuiltAt: previous.lastBuiltAt,
-        chunkCount: previous.chunkCount,
-        chunkCountsByKind: previous.chunkCountsByKind,
-        staleSourceCount: 0,
-        inProgressPhase: event.total == 0
-            ? event.phase
-            : '${event.phase} (${event.done}/${event.total})',
+  final elfHash = ref.read(artifactProcessingProvider).valueOrNull?.elfHash;
+  _activeRagRebuild = index
+      .rebuildFor(emulator, elfHash: elfHash)
+      .listen(
+        (event) {
+          statusNotifier.state = RagIndexStatus(
+            lastBuiltAt: previous.lastBuiltAt,
+            chunkCount: previous.chunkCount,
+            chunkCountsByKind: previous.chunkCountsByKind,
+            staleSourceCount: 0,
+            inProgressPhase: event.total == 0
+                ? event.phase
+                : '${event.phase} (${event.done}/${event.total})',
+          );
+        },
+        onError: (Object e) {
+          _activeRagRebuild = null;
+          statusNotifier.state = index.statusSnapshot(emulator);
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('RAG index rebuild failed: $e')),
+            );
+          }
+        },
+        onDone: () {
+          _activeRagRebuild = null;
+          statusNotifier.state = index.statusSnapshot(emulator);
+        },
       );
-    },
-    onError: (Object e) {
-      _activeRagRebuild = null;
-      statusNotifier.state = index.statusSnapshot(emulator);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('RAG index rebuild failed: $e')),
-        );
-      }
-    },
-    onDone: () {
-      _activeRagRebuild = null;
-      statusNotifier.state = index.statusSnapshot(emulator);
-    },
-  );
 }
 
 /// Cancel an in-progress RAG index rebuild.
 Future<void> cancelRagIndex(BuildContext context, WidgetRef ref) async {
   final sub = _activeRagRebuild;
   if (sub == null) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('No rebuild in progress.')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('No rebuild in progress.')));
     return;
   }
   await sub.cancel();
@@ -664,8 +702,9 @@ Future<void> cancelRagIndex(BuildContext context, WidgetRef ref) async {
   final emulator = ref.read(currentEmulatorProvider);
   final index = ref.read(ragIndexProvider);
   if (emulator != null && index != null) {
-    ref.read(ragIndexStatusProvider.notifier).state =
-        index.statusSnapshot(emulator);
+    ref.read(ragIndexStatusProvider.notifier).state = index.statusSnapshot(
+      emulator,
+    );
   }
 }
 
@@ -680,6 +719,7 @@ void refreshRagIndexStatus(ProviderContainer container) {
   final emulator = container.read(currentEmulatorProvider);
   final index = container.read(ragIndexProvider);
   if (emulator == null || index == null) return;
-  container.read(ragIndexStatusProvider.notifier).state =
-      index.statusSnapshot(emulator);
+  container.read(ragIndexStatusProvider.notifier).state = index.statusSnapshot(
+    emulator,
+  );
 }

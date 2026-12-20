@@ -205,8 +205,10 @@ Future<void> _runCallgraph(Map<String, String> flags) async {
       elfFilePath: elfPath,
       symbolNames: symbolNames,
     );
-    stderr.writeln('Registered firmware: ${firmwareRecord.elfHash} '
-        '(${firmwareRecord.symbolNames.length} symbols)');
+    stderr.writeln(
+      'Registered firmware: ${firmwareRecord.elfHash} '
+      '(${firmwareRecord.symbolNames.length} symbols)',
+    );
 
     String result;
     if (format == 'summary') {
@@ -252,7 +254,11 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
   final replPath = flags['repl'];
   final startFrom = flags['start-from'];
   final endAtRaw = flags['end-at'];
-  final endAt = endAtRaw?.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+  final endAt = endAtRaw
+      ?.split(',')
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toList();
   final maxIterations = int.tryParse(flags['max-iterations'] ?? '') ?? 500;
   final outputPath = flags['output'] ?? flags['o'];
   final saveEmulatorPath = flags['save-emulator'];
@@ -309,7 +315,8 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     // the merge below degenerates to "classifier suggestion for every present
     // symbol" — the same result the UI computes on a brand-new project.
     var emulator = Emulator.create(
-      name: emulatorName ??
+      name:
+          emulatorName ??
           File(elfPath).uri.pathSegments.last.replaceAll('.elf', ''),
       elfFilePath: elfPath,
       baseImagePath: replPath,
@@ -362,10 +369,12 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
         stderr.writeln('[discovery] ${report.note}');
       } else {
         for (final proposal in report.proposals) {
-          stderr.writeln('[discovery] ${proposal.peripheral.name}: '
-              '${proposal.peripheral.type}'
-              '${proposal.ambiguous ? '  (ambiguous — not applied)' : ''}'
-              '${proposal.isShim ? '  (shim — not applied)' : ''}');
+          stderr.writeln(
+            '[discovery] ${proposal.peripheral.name}: '
+            '${proposal.peripheral.type}'
+            '${proposal.ambiguous ? '  (ambiguous — not applied)' : ''}'
+            '${proposal.isShim ? '  (shim — not applied)' : ''}',
+          );
         }
         final settled = report.settled;
         if (settled.isNotEmpty) {
@@ -374,16 +383,19 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
               platform: emulator.platform,
               peripherals: withEndpoints(
                 settled.map((p) => p.peripheral),
-                configs: emulator.commsConfigs,
                 existing: emulator.platform,
               ),
               baseRepl: baseText,
             ),
           );
-          emulator =
-              storeRenderedPlatform(emulator: emulator, baseReplText: baseText);
-          stderr.writeln('[discovery] added ${settled.length} peripheral(s) '
-              'to the platform');
+          emulator = storeRenderedPlatform(
+            emulator: emulator,
+            baseReplText: baseText,
+          );
+          stderr.writeln(
+            '[discovery] added ${settled.length} peripheral(s) '
+            'to the platform',
+          );
         }
       }
     }
@@ -392,42 +404,52 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     // Render the project's own platform over its base .repl. The base file is
     // only read; one .repl is routinely shared by several projects.
     final derivedPlatform = materializePlatform(
-        emulator: emulator, baseReplText: await File(replPath).readAsString());
+      emulator: emulator,
+      baseReplText: await File(replPath).readAsString(),
+    );
     for (final d in derivedPlatform.drift) {
       stderr.writeln('[platform] ${d.detail}');
     }
-    await orchestrator.emulationController
-        .load(replPath, elfPath,
-            replContent: derivedPlatform.replText,
-            endpointCommands: derivedPlatform.endpointCommands);
+    await orchestrator.emulationController.load(
+      replPath,
+      elfPath,
+      replContent: derivedPlatform.replText,
+      endpointCommands: derivedPlatform.endpointCommands,
+    );
 
     orchestrator.synthesizerWorkflow.events.listen((event) {
-      stderr.writeln('[synthesizer] ${event.runtimeType} '
-          '(iteration ${event.iteration})');
+      stderr.writeln(
+        '[synthesizer] ${event.runtimeType} '
+        '(iteration ${event.iteration})',
+      );
     });
 
     // Every pause the engine reports, with why. The synthesizer only counts
     // the ones it acts on, so a pause that does not become a stop was
     // invisible on this surface and showed up unexplained in the UI's trace
     // sidebar as a bare "PAUSED".
-    final pauseSubscription =
-        orchestrator.emulationController.onPaused.listen((event) {
+    final pauseSubscription = orchestrator.emulationController.onPaused.listen((
+      event,
+    ) {
       final reason = event.user
           ? 'user-requested'
           : event.unhandledAccess == true
-              ? 'unhandled access'
-              : 'engine-initiated (no unhandled access)';
-      stderr.writeln('[pause] $reason'
-          '${event.symbol != null ? ' at ${event.symbol}' : ''}');
+          ? 'unhandled access'
+          : 'engine-initiated (no unhandled access)';
+      stderr.writeln(
+        '[pause] $reason'
+        '${event.symbol != null ? ' at ${event.symbol}' : ''}',
+      );
     });
 
     // Track executed symbols via filtered trace for fidelity computation.
     final executedSymbols = <String>{};
-    final traceSubscription = orchestrator.traceSource.filteredTraceStream.listen((event) {
-      if (event.isEntry) {
-        executedSymbols.add(event.symbol);
-      }
-    });
+    final traceSubscription = orchestrator.traceSource.filteredTraceStream
+        .listen((event) {
+          if (event.isEntry) {
+            executedSymbols.add(event.symbol);
+          }
+        });
 
     // Comms virtualization + bus servers — the shared stanza (see
     // _startComms), driven by the assignments classified above.
@@ -440,9 +462,11 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     for (final name in comms.attached) {
       final link = commsLinks.link(name);
       if (link != null) {
-        stderr.writeln('[uart] $name is open on '
-            '${EnvConfig.renodeHost()}:${link.port} — connect with '
-            '`nc ${EnvConfig.renodeHost()} ${link.port}`');
+        stderr.writeln(
+          '[uart] $name is open on '
+          '${EnvConfig.renodeHost()}:${link.port} — connect with '
+          '`nc ${EnvConfig.renodeHost()} ${link.port}`',
+        );
       }
     }
     // Symbols that drive a bus Resect has a host-side device on. They are
@@ -454,12 +478,15 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
         if (comms.configs[e.value.protocol]?.attached ?? false) e.key,
     };
 
-    final symbolGroups = SymbolGroupClassifier(catalog: HookCatalog.system())
-        .classify(callGraph.symbols.keys, exclude: commsSymbols);
+    final symbolGroups = SymbolGroupClassifier(
+      catalog: HookCatalog.system(),
+    ).classify(callGraph.symbols.keys, exclude: commsSymbols);
     if (symbolGroups.isNotEmpty) {
-      stderr.writeln('Object groups: ${symbolGroups.length} '
-          '(${symbolGroups.map((g) => g.scope).take(5).join(', ')}'
-          '${symbolGroups.length > 5 ? ', …' : ''})');
+      stderr.writeln(
+        'Object groups: ${symbolGroups.length} '
+        '(${symbolGroups.map((g) => g.scope).take(5).join(', ')}'
+        '${symbolGroups.length > 5 ? ', …' : ''})',
+      );
     }
 
     // LLM stack for the on-demand hook fallback + chip corpus, matching
@@ -468,12 +495,12 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     final client = LlmClient(
       host: (flags['host'] ?? cfg.get('LLM_OLLAMA_HOST') ?? 'localhost:11434')
           .trim(),
-      model:
-          (flags['model'] ?? cfg.get('LLM_MODEL') ?? 'gemma4:e4b').trim(),
+      model: (flags['model'] ?? cfg.get('LLM_MODEL') ?? 'gemma4:e4b').trim(),
     );
     final corpusCli = CorpusCli(client: client);
-    final replContent =
-        File(replPath).existsSync() ? File(replPath).readAsStringSync() : null;
+    final replContent = File(replPath).existsSync()
+        ? File(replPath).readAsStringSync()
+        : null;
     final chipId = flags['chip'] != null
         ? await corpusCli.detectFor(chipOverride: flags['chip'])
         : ChipDetector.detect(
@@ -482,13 +509,17 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
             elfPath: elfPath,
             symbolNames: symbolNames,
           );
-    stderr.writeln('Chip: ${chipId.label}'
-        '${chipId.corpusKey != null ? ' [${chipId.corpusKey}]' : ''}');
+    stderr.writeln(
+      'Chip: ${chipId.label}'
+      '${chipId.corpusKey != null ? ' [${chipId.corpusKey}]' : ''}',
+    );
     if (flags.containsKey('fetch-corpus')) {
-      final ok = await corpusCli.fetch(chipId,
-          assumeYes: flags.containsKey('yes'),
-          skipPdf: flags.containsKey('skip-pdf'),
-          svdOnly: flags.containsKey('svd-only'));
+      final ok = await corpusCli.fetch(
+        chipId,
+        assumeYes: flags.containsKey('yes'),
+        skipPdf: flags.containsKey('skip-pdf'),
+        svdOnly: flags.containsKey('svd-only'),
+      );
       if (!ok && !flags.containsKey('yes')) {
         stderr.writeln('Corpus not fetched — continuing without SDK context.');
       }
@@ -496,8 +527,10 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     final corpusService = CorpusService(client: client);
     final corpusIndex = corpusService.openIndex(chipId);
     if (corpusIndex != null) {
-      stderr.writeln('Chip corpus: ${chipId.corpusKey} '
-          '(${corpusIndex.status().chunkCount} chunks)');
+      stderr.writeln(
+        'Chip corpus: ${chipId.corpusKey} '
+        '(${corpusIndex.status().chunkCount} chunks)',
+      );
     }
     final ragIndex = RagIndex(
       projectDir: File(elfPath).parent.path,
@@ -537,8 +570,10 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
 
     stderr.writeln('');
     if (result.success) {
-      stderr.writeln('SUCCESS: Firmware runs cleanly with '
-          '${result.resolvedHooks.length} hooks applied');
+      stderr.writeln(
+        'SUCCESS: Firmware runs cleanly with '
+        '${result.resolvedHooks.length} hooks applied',
+      );
     } else {
       // Cap/cancel endings deliberately carry no failed symbol — say
       // what actually happened instead of `Symbol "null" exhausted…`.
@@ -546,8 +581,9 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
         SynthesisTerminationReason.maxIterations =>
           'STOPPED: iteration cap (${result.totalIterations}) reached',
         SynthesisTerminationReason.cancelled => 'CANCELLED',
-        _ => 'FAILED: Symbol "${result.failedSymbol}" '
-            'exhausted all hooks after ${result.totalIterations} iterations',
+        _ =>
+          'FAILED: Symbol "${result.failedSymbol}" '
+              'exhausted all hooks after ${result.totalIterations} iterations',
       };
       stderr.writeln(msg);
       exitCode = 1;
@@ -557,15 +593,19 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
     final stops = result.manifest?.stops ?? const <StopTiming>[];
     if (stops.isNotEmpty) {
       final first = stops.first;
-      stderr.writeln('First stop: ${first.elapsedSeconds.toStringAsFixed(1)}s '
-          '(${first.kind}${first.symbol != null ? ' at ${first.symbol}' : ''}) '
-          '· ${stops.length} stop(s) total');
+      stderr.writeln(
+        'First stop: ${first.elapsedSeconds.toStringAsFixed(1)}s '
+        '(${first.kind}${first.symbol != null ? ' at ${first.symbol}' : ''}) '
+        '· ${stops.length} stop(s) total',
+      );
     }
     final phases = result.manifest?.phaseTimings;
     if (phases != null) {
-      stderr.writeln('Time split: hook selection '
-          '${phases.selectionSeconds.toStringAsFixed(1)}s · hook generation '
-          '${phases.generationSeconds.toStringAsFixed(1)}s');
+      stderr.writeln(
+        'Time split: hook selection '
+        '${phases.selectionSeconds.toStringAsFixed(1)}s · hook generation '
+        '${phases.generationSeconds.toStringAsFixed(1)}s',
+      );
     }
 
     // Enrich through the one shared path (same numbers as the UI and
@@ -578,7 +618,9 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
         endAt != null &&
         endAt.isNotEmpty) {
       subgraphSymbols = FidelityCalculator.subgraphBetween(
-        callGraph, startFrom, endAt.first,
+        callGraph,
+        startFrom,
+        endAt.first,
       ).union(executedSymbols);
     }
     final enriched = callGraph.symbols.isNotEmpty
@@ -594,8 +636,8 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
       final fidelity = FidelityCalculator.compute(
         callGraph: callGraph,
         hookedSymbols: {
-          for (final d in enriched.manifest?.decisions ??
-              const <ManifestDecision>[])
+          for (final d
+              in enriched.manifest?.decisions ?? const <ManifestDecision>[])
             d.symbol,
         },
         traversedSymbols: executedSymbols,
@@ -617,10 +659,12 @@ Future<void> _runSynthesize(Map<String, String> flags) async {
       symbolGroups: symbolGroups,
     );
     outputMap['census'] = census.toJson();
-    stderr.writeln('Artifacts: ${census.hookArtifacts} hooks (catalog) · '
-        '${census.commsAssignments} comms · ${census.groupMembers} grouped '
-        '· ${census.signatures} signatures · ${census.decompilations} '
-        'decompilations · ${census.ragChunksTotal} RAG chunks');
+    stderr.writeln(
+      'Artifacts: ${census.hookArtifacts} hooks (catalog) · '
+      '${census.commsAssignments} comms · ${census.groupMembers} grouped '
+      '· ${census.signatures} signatures · ${census.decompilations} '
+      'decompilations · ${census.ragChunksTotal} RAG chunks',
+    );
 
     final resultJson = const JsonEncoder.withIndent('  ').convert(outputMap);
     if (outputPath != null) {
@@ -677,12 +721,15 @@ Future<void> _runAutotune(Map<String, String> flags) async {
     exit(1);
   }
 
-  final maxRounds = int.tryParse(flags['max-rounds'] ?? '') ??
+  final maxRounds =
+      int.tryParse(flags['max-rounds'] ?? '') ??
       AutoTuneConfig.defaultMaxRounds;
   final maxIterations = int.tryParse(flags['max-iterations'] ?? '') ?? 500;
-  final maxRecs = int.tryParse(flags['max-recs'] ?? '') ??
+  final maxRecs =
+      int.tryParse(flags['max-recs'] ?? '') ??
       AutoTuneConfig.defaultMaxRecommendationsPerRound;
-  final stagnantLimit = int.tryParse(flags['stagnant-limit'] ?? '') ??
+  final stagnantLimit =
+      int.tryParse(flags['stagnant-limit'] ?? '') ??
       AutoTuneConfig.defaultStagnantRoundLimit;
   // Comms protocols to virtualize as a UNIT (default: all classified). An
   // interdependent bus like I2C can't be stubbed symbol-by-symbol — the
@@ -732,11 +779,14 @@ Future<void> _runAutotune(Map<String, String> flags) async {
 
   final projectDir = File(emuPath).parent.path;
   final startedAt = DateTime.now();
-  final reportDir = Directory(flags['report-dir'] ??
-      '$projectDir/autotune_reports/'
-          '${startedAt.toIso8601String().replaceAll(':', '-')}');
+  final reportDir = Directory(
+    flags['report-dir'] ??
+        '$projectDir/autotune_reports/'
+            '${startedAt.toIso8601String().replaceAll(':', '-')}',
+  );
   final startFrom = startFromFlag ?? emulator.emulationConfig.startFrom;
-  final endAt = endAtFlag ??
+  final endAt =
+      endAtFlag ??
       (emulator.emulationConfig.endAt.isEmpty
           ? null
           : emulator.emulationConfig.endAt);
@@ -816,13 +866,17 @@ Future<void> _runAutotune(Map<String, String> flags) async {
       emuPath: emuPath,
       chipOverride: flags['chip'],
     );
-    stderr.writeln('Chip: ${chip.label}'
-        '${chip.corpusKey != null ? ' [${chip.corpusKey}]' : ''}');
+    stderr.writeln(
+      'Chip: ${chip.label}'
+      '${chip.corpusKey != null ? ' [${chip.corpusKey}]' : ''}',
+    );
     if (flags.containsKey('fetch-corpus')) {
-      final ok = await corpusCli.fetch(chip,
-          assumeYes: flags.containsKey('yes'),
-          skipPdf: flags.containsKey('skip-pdf'),
-          svdOnly: flags.containsKey('svd-only'));
+      final ok = await corpusCli.fetch(
+        chip,
+        assumeYes: flags.containsKey('yes'),
+        skipPdf: flags.containsKey('skip-pdf'),
+        svdOnly: flags.containsKey('svd-only'),
+      );
       if (!ok && !flags.containsKey('yes')) {
         stderr.writeln('Corpus not fetched — continuing without SDK context.');
       }
@@ -830,11 +884,15 @@ Future<void> _runAutotune(Map<String, String> flags) async {
     final corpusService = CorpusService(client: client);
     final CorpusIndex? corpusIndex = corpusService.openIndex(chip);
     if (corpusIndex != null) {
-      stderr.writeln('Chip corpus: ${chip.corpusKey} '
-          '(${corpusIndex.status().chunkCount} chunks)');
+      stderr.writeln(
+        'Chip corpus: ${chip.corpusKey} '
+        '(${corpusIndex.status().chunkCount} chunks)',
+      );
     } else if (chip.corpusKey != null) {
-      stderr.writeln('Chip corpus: none for ${chip.corpusKey} — run '
-          "'resect-cli corpus fetch --emu $emuPath'");
+      stderr.writeln(
+        'Chip corpus: none for ${chip.corpusKey} — run '
+        "'resect-cli corpus fetch --emu $emuPath'",
+      );
     }
 
     // RAG index + hook generator + recommender — same wiring as the UI.
@@ -843,8 +901,9 @@ Future<void> _runAutotune(Map<String, String> flags) async {
       client: client,
       artifactDb: orchestrator.artifactDb,
     );
-    final replContent =
-        File(replPath).existsSync() ? File(replPath).readAsStringSync() : null;
+    final replContent = File(replPath).existsSync()
+        ? File(replPath).readAsStringSync()
+        : null;
     final hookGenerator = LlmHookGenerator(
       index: ragIndex,
       client: client,
@@ -882,12 +941,15 @@ Future<void> _runAutotune(Map<String, String> flags) async {
     // Object groups (peripheral member-function families), computed once
     // from the call graph. Comms symbols are excluded so grouping never
     // touches the bus mechanism.
-    final symbolGroups = SymbolGroupClassifier(catalog: HookCatalog.system())
-        .classify(callGraph.symbols.keys, exclude: commsSymbols);
+    final symbolGroups = SymbolGroupClassifier(
+      catalog: HookCatalog.system(),
+    ).classify(callGraph.symbols.keys, exclude: commsSymbols);
     if (symbolGroups.isNotEmpty) {
-      stderr.writeln('Object groups: ${symbolGroups.length} '
-          '(${symbolGroups.map((g) => g.scope).take(5).join(', ')}'
-          '${symbolGroups.length > 5 ? ', …' : ''})');
+      stderr.writeln(
+        'Object groups: ${symbolGroups.length} '
+        '(${symbolGroups.map((g) => g.scope).take(5).join(', ')}'
+        '${symbolGroups.length > 5 ? ', …' : ''})',
+      );
     }
 
     // One synthesis per round: reset + reload for a clean machine, run
@@ -897,7 +959,9 @@ Future<void> _runAutotune(Map<String, String> flags) async {
     // resolved hook code, seeded into the next round's synthesis.
     var carriedHooks = const <String, String>{};
     Future<SynthesizerResult?> runSynthesis(
-        AutoTuneOverlays overlays, int round) async {
+      AutoTuneOverlays overlays,
+      int round,
+    ) async {
       // Collect executed symbols from the RAW trace stream, deduping
       // per-round locally. `filteredTraceStream` can't be used across
       // rounds: its seen-set only resets on (re)connect, so once round 0
@@ -918,15 +982,18 @@ Future<void> _runAutotune(Map<String, String> flags) async {
         // round 7); failing the round as `synthesisError` keeps the
         // session's reports instead of crashing the process.
         final derivedPlatform = materializePlatform(
-            emulator: emulator,
-            baseReplText: await File(replPath).readAsString());
+          emulator: emulator,
+          baseReplText: await File(replPath).readAsString(),
+        );
         for (final d in derivedPlatform.drift) {
           stderr.writeln('[platform] ${d.detail}');
         }
-        await orchestrator.emulationController
-            .load(replPath, elfPath,
-                replContent: derivedPlatform.replText,
-                endpointCommands: derivedPlatform.endpointCommands);
+        await orchestrator.emulationController.load(
+          replPath,
+          elfPath,
+          replContent: derivedPlatform.replText,
+          endpointCommands: derivedPlatform.endpointCommands,
+        );
         final result = await orchestrator.runSynthesizer(
           elfPath: elfPath,
           baseImagePath: replPath,
@@ -949,7 +1016,9 @@ Future<void> _runAutotune(Map<String, String> flags) async {
         var subgraph = const <String>{};
         if (startFrom != null && endAt != null && endAt.isNotEmpty) {
           subgraph = FidelityCalculator.subgraphBetween(
-            callGraph, startFrom, endAt.first,
+            callGraph,
+            startFrom,
+            endAt.first,
           ).union(executed);
         }
         return enrichSynthesizerResult(
@@ -990,8 +1059,10 @@ Future<void> _runAutotune(Map<String, String> flags) async {
       ragStatus: () async => ragIndex.statusSnapshot(emulator),
     );
 
-    stderr.writeln('Starting auto-tune: max $maxRounds rounds, '
-        '$maxIterations iterations/run, model ${client.model}');
+    stderr.writeln(
+      'Starting auto-tune: max $maxRounds rounds, '
+      '$maxIterations iterations/run, model ${client.model}',
+    );
     stderr.writeln('Reports → ${reportDir.path}');
 
     // Quiet the synthesizer's verbose stdout so the sink's structured,
@@ -1078,23 +1149,35 @@ Future<CommsSessionResult> _startComms({
   required CommsLinkService links,
   bool attachUart = false,
 }) {
-  var overrides = emulator.commsConfigs;
+  // `--comms` names which buses may have a device on them. Applied as a
+  // filter rather than as a set of configs to build: the configs are the
+  // project's, per peripheral, and this only says which of them to honour.
+  var configs = <String, CommsDeviceConfig>{
+    for (final p in emulator.platform.peripherals)
+      if (commsClasses.contains(protocolOfType(p.type)))
+        if (emulator.commsDevices[p.name] case final config?) p.name: config,
+  };
   if (attachUart) {
-    // `synthesize` starts from a bare project, so there are no saved comms
-    // configs and nothing would ever attach. This is the headless equivalent
-    // of the UI's terminal: hold the serial port open so a person can watch
-    // it or talk to it while the run goes.
-    const uart = CommsClass.uart;
-    final existing =
-        overrides[uart] ?? const CommsProtocolConfig(port: 1236);
-    overrides = {...overrides, uart: existing.copyWith(attached: true)};
+    // `synthesize` starts from a bare project, so nothing is configured and
+    // nothing would ever attach. This is the headless equivalent of the UI's
+    // terminal: hold the serial port open so a person can watch it or talk
+    // to it while the run goes.
+    //
+    // Every UART peripheral, because the flag names a bus and the config is
+    // now per peripheral — a two-UART board gets both, which is what
+    // `--attach-uart` has always read as.
+    configs = {...configs};
+    for (final p in emulator.platform.peripherals) {
+      if (protocolOfType(p.type) != CommsClass.uart) continue;
+      if (!commsClasses.contains(CommsClass.uart)) continue;
+      configs[p.name] = (configs[p.name] ?? defaultDeviceConfig).copyWith(
+        attached: true,
+      );
+    }
   }
   return startCommsSession(
     emulator: emulator,
-    configs: resolveCommsConfigs(
-      classes: commsClasses,
-      overrides: overrides,
-    ),
+    configs: configs,
     links: links,
     log: stderr.writeln,
   );
@@ -1133,7 +1216,9 @@ Future<void> _runExport(Map<String, String> flags) async {
       exit(1);
     }
     if (emulator.elfFilePath == null || emulator.baseImagePath == null) {
-      stderr.writeln('Error: Emulator is missing ELF or platform description paths');
+      stderr.writeln(
+        'Error: Emulator is missing ELF or platform description paths',
+      );
       exit(1);
     }
 
@@ -1166,14 +1251,25 @@ Future<void> _runFidelity(Map<String, String> flags) async {
     exit(1);
   }
 
-  final hookedSymbols = hooksRaw
-      ?.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toSet()
-      ?? <String>{};
+  final hookedSymbols =
+      hooksRaw
+          ?.split(',')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toSet() ??
+      <String>{};
   final endAt = endAtRaw
-      ?.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
-  final traversedSymbols = traversedRaw
-      ?.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toSet()
-      ?? <String>{};
+      ?.split(',')
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toList();
+  final traversedSymbols =
+      traversedRaw
+          ?.split(',')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toSet() ??
+      <String>{};
 
   CallGraph callGraph;
 
@@ -1209,7 +1305,9 @@ Future<void> _runFidelity(Map<String, String> flags) async {
   Set<String> subgraphSymbols = const {};
   if (startFrom != null && endAt != null && endAt.isNotEmpty) {
     subgraphSymbols = FidelityCalculator.subgraphBetween(
-      callGraph, startFrom, endAt.first,
+      callGraph,
+      startFrom,
+      endAt.first,
     ).union(traversedSymbols);
   }
 
@@ -1289,8 +1387,10 @@ Future<void> _runCorpus(Map<String, String> flags) async {
     case 'status':
       cli.printStatus(chip);
     default:
-      stderr.writeln('Unknown corpus subcommand: $sub '
-          '(detect|fetch|status)');
+      stderr.writeln(
+        'Unknown corpus subcommand: $sub '
+        '(detect|fetch|status)',
+      );
       exitCode = 1;
   }
 }

@@ -2,11 +2,60 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
-import 'package:resect_signatures/resect_signatures.dart' show DataSymbol, FunctionSignature;
+import 'package:resect_signatures/resect_signatures.dart'
+    show DataSymbol, FunctionSignature;
 
 import '../../data/database/artifact_database.dart';
+import '../../data/models/comms_assignment.dart';
 import '../../data/models/hook_binding.dart';
+import '../comms/forwarding_target.dart';
 import 'hook_classifier.dart';
+
+export 'package:resect_signatures/resect_signatures.dart'
+    show FunctionSignature;
+
+/// Authors one forwarding hook. Injected so the seeder stays free of the
+/// LLM stack, and so tests can seed deterministic bodies.
+///
+/// Returns null when nothing usable came back — the symbol is then left
+/// unbound rather than bound to a stub, because a stub on a comms symbol is
+/// a silent "this bus does nothing".
+typedef ForwardingHookAuthor =
+    Future<AuthoredForwardingHook?> Function({
+      required String symbol,
+      required FunctionSignature signature,
+      required String decompilation,
+      required ForwardingTarget target,
+    });
+
+/// What an author produced for one symbol.
+class AuthoredForwardingHook {
+  /// The Python body, claim comments included.
+  final String body;
+
+  /// Label for [HookBinding.provenance], e.g. `comms:llm:gemma3:12b`.
+  final String provenance;
+
+  const AuthoredForwardingHook({required this.body, required this.provenance});
+}
+
+/// What one seed pass produced.
+///
+/// Forwarding authorship yields two things at once — a hook, and the two
+/// claims about the firmware the hook was written from. They are returned
+/// together because they are one decision: a binding whose direction nobody
+/// recorded is a mapping nobody can review.
+class SeedOutcome {
+  final Map<String, HookBinding> bindings;
+
+  /// Per-symbol claims to merge onto `Emulator.commsAssignments`. Empty
+  /// whenever no forwarding hook was authored.
+  final Map<String, ForwardingClaims> claims;
+
+  const SeedOutcome({this.bindings = const {}, this.claims = const {}});
+
+  bool get isEmpty => bindings.isEmpty && claims.isEmpty;
+}
 
 /// Bulk-classifier pass that produces per-symbol [HookBinding]s for
 /// every function in a firmware where the [HookClassifier] fires.
@@ -38,8 +87,8 @@ class HookBindingSeeder {
   HookBindingSeeder({
     required ArtifactDatabase artifactDb,
     HookClassifier classifier = const HookClassifier(),
-  })  : _db = artifactDb,
-        _classifier = classifier;
+  }) : _db = artifactDb,
+       _classifier = classifier;
 
   final ArtifactDatabase _db;
   final HookClassifier _classifier;
@@ -55,12 +104,19 @@ class HookBindingSeeder {
   /// Returns a fresh map of `symbol -> HookBinding`; the caller is
   /// responsible for merging it into the project's `hookBindings`
   /// (overlays write-wins or skip-existing per the caller's policy).
-  Future<Map<String, HookBinding>> seedBindingsForElf({
+  /// [commsAssignments] and [forwardTargets] turn on the forwarding branch:
+  /// a symbol classified onto a bus that has a generic device in the platform
+  /// gets a forwarding hook authored for it instead of being put through the
+  /// rule engine. Leave either empty and this behaves exactly as before.
+  Future<SeedOutcome> seedBindingsForElf({
     required String elfHash,
     Set<String> skipSymbols = const {},
+    Map<String, CommsAssignment> commsAssignments = const {},
+    Map<CommsClass, ForwardingTarget> forwardTargets = const {},
+    ForwardingHookAuthor? author,
   }) async {
     final decomps = await _db.decompilationsFor(elfHash);
-    if (decomps.isEmpty) return const {};
+    if (decomps.isEmpty) return const SeedOutcome();
 
     // Build the data-symbols map once per elfHash — it's the same
     // input for every function's classification.
@@ -77,7 +133,9 @@ class HookBindingSeeder {
 
     final now = DateTime.now();
     final bindings = <String, HookBinding>{};
+    final claims = <String, ForwardingClaims>{};
     var classified = 0;
+    var forwarded = 0;
     var skipped = 0;
     var noSignature = 0;
     var emptyDecomp = 0;
@@ -94,10 +152,11 @@ class HookBindingSeeder {
         continue;
       }
 
-      final sigRow = await (_db.select(_db.signatures)
-            ..where((t) =>
-                t.elfHash.equals(elfHash) & t.symbolName.equals(symbol)))
-          .getSingleOrNull();
+      final sigRow =
+          await (_db.select(_db.signatures)..where(
+                (t) => t.elfHash.equals(elfHash) & t.symbolName.equals(symbol),
+              ))
+              .getSingleOrNull();
       if (sigRow == null) {
         noSignature++;
         continue;
@@ -112,7 +171,8 @@ class HookBindingSeeder {
         // Malformed signature JSON — log and skip. Better than aborting
         // the whole pass on one bad row.
         stderr.writeln(
-            '[HookBindingSeeder] signature JSON parse failed for "$symbol": $e');
+          '[HookBindingSeeder] signature JSON parse failed for "$symbol": $e',
+        );
         continue;
       }
 
@@ -122,6 +182,60 @@ class HookBindingSeeder {
       // pass. The catch logs the symbol + error for triage and the
       // outer loop continues with the next decomp.
       try {
+        // The forwarding branch, ahead of the rule engine on purpose. Every
+        // rule produces a stub, so putting a comms symbol through them would
+        // turn "carry this byte to the device" into "return 0" with nothing
+        // to show for it. See §5 of the comms plan.
+        final target = _forwardTargetFor(
+          symbol: symbol,
+          commsAssignments: commsAssignments,
+          forwardTargets: forwardTargets,
+        );
+        if (target != null) {
+          // No author supplied — the symbol is left unbound rather than put
+          // through the rule engine behind it. A stub here is worse than
+          // nothing: it reports a hooked comms function that moves no bytes.
+          // This is the ordinary case at project open, which passes no
+          // author because an LLM call has no business blocking a window.
+          if (author == null) continue;
+          final authored = await author(
+            symbol: symbol,
+            signature: signature,
+            decompilation: d.sourceText,
+            target: target,
+          );
+          if (authored == null) continue;
+
+          final existing = await _db.findArtifactByBody(authored.body);
+          final artifactId =
+              existing?.id ??
+              await _db.addArtifact(
+                artifactType: 'renode_hook',
+                artifactData: authored.body,
+                origin: 'user',
+                architecture: 'ARM',
+                targetSymbolName: symbol,
+                intrinsicScore: 0.5,
+              );
+          if (existing == null) newArtifacts++;
+
+          bindings[symbol] = HookBinding(
+            artifactId: artifactId,
+            fidelity: 0.5,
+            provenance: authored.provenance,
+            createdAt: now,
+            // One scope per bus, so the hooks on a bus share module state —
+            // a half-received line belongs to the UART, not to whichever
+            // function happened to be called.
+            scope: target.protocol.name,
+            targetInstance: target.peripheralPath,
+          );
+          final parsed = ForwardingClaims.parse(authored.body);
+          if (!parsed.isEmpty) claims[symbol] = parsed;
+          forwarded++;
+          continue;
+        }
+
         final result = _classifier.classify(
           functionName: symbol,
           signature: signature,
@@ -163,15 +277,34 @@ class HookBindingSeeder {
         classified++;
       } catch (e) {
         stderr.writeln(
-            '[HookBindingSeeder] classify/insert failed for "$symbol": $e');
+          '[HookBindingSeeder] classify/insert failed for "$symbol": $e',
+        );
       }
     }
 
-    stderr.writeln('[HookBindingSeeder] elfHash=${elfHash.substring(0, 8)}…: '
-        '$classified classified, $skipped skipped, '
-        '$noSignature without-signature, $emptyDecomp empty-decomp, '
-        '$newArtifacts new artifact${newArtifacts == 1 ? '' : 's'} inserted');
-    return bindings;
+    stderr.writeln(
+      '[HookBindingSeeder] elfHash=${_short(elfHash)}…: '
+      '$classified classified, $skipped skipped, '
+      '$noSignature without-signature, $emptyDecomp empty-decomp, '
+      '$forwarded forwarded, '
+      '$newArtifacts new artifact${newArtifacts == 1 ? '' : 's'} inserted',
+    );
+    return SeedOutcome(bindings: bindings, claims: claims);
+  }
+
+  /// The device [symbol] should forward to, or null if it should not.
+  ///
+  /// Null for an unclassified symbol, for a bus with no generic device in
+  /// the platform, and for a symbol with no comms assignment at all.
+  static ForwardingTarget? _forwardTargetFor({
+    required String symbol,
+    required Map<String, CommsAssignment> commsAssignments,
+    required Map<CommsClass, ForwardingTarget> forwardTargets,
+  }) {
+    final assignment = commsAssignments[symbol];
+    if (assignment == null) return null;
+    if (assignment.protocol == CommsClass.unclassified) return null;
+    return forwardTargets[assignment.protocol];
   }
 
   /// Walk [bindings] in place, re-classifying any symbol whose binding
@@ -193,9 +326,11 @@ class HookBindingSeeder {
     required Map<String, HookBinding> bindings,
   }) async {
     final affected = bindings.entries
-        .where((e) =>
-            e.value.scope == null &&
-            e.value.provenance.startsWith('classifier:'))
+        .where(
+          (e) =>
+              e.value.scope == null &&
+              e.value.provenance.startsWith('classifier:'),
+        )
         .map((e) => e.key)
         .toList();
     if (affected.isEmpty) return 0;
@@ -230,8 +365,10 @@ class HookBindingSeeder {
           jsonDecode(sigRow.signatureJson) as Map<String, dynamic>,
         );
       } catch (e) {
-        stderr.writeln('[HookBindingSeeder] migration signature parse '
-            'failed for "$symbol": $e');
+        stderr.writeln(
+          '[HookBindingSeeder] migration signature parse '
+          'failed for "$symbol": $e',
+        );
         continue;
       }
       final result = _classifier.classify(
@@ -246,12 +383,20 @@ class HookBindingSeeder {
       upgraded++;
     }
     if (upgraded > 0) {
-      stderr.writeln('[HookBindingSeeder] elfHash=${elfHash.substring(0, 8)}…: '
-          '$upgraded binding${upgraded == 1 ? '' : 's'} '
-          'upgraded with scope from re-classification');
+      stderr.writeln(
+        '[HookBindingSeeder] elfHash=${_short(elfHash)}…: '
+        '$upgraded binding${upgraded == 1 ? '' : 's'} '
+        'upgraded with scope from re-classification',
+      );
     }
     return upgraded;
   }
+
+  /// First 8 characters of [elfHash], for the log line. Guards the length:
+  /// a bare `substring(0, 8)` threw on anything shorter, which made a
+  /// progress message capable of failing the pass it was reporting on.
+  static String _short(String elfHash) =>
+      elfHash.length <= 8 ? elfHash : elfHash.substring(0, 8);
 
   /// Map a classifier rule name (e.g. `rule-3-counter-global`) to its
   /// fidelity per §2.1: rules 1 and 2 are generic-template matches and

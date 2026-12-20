@@ -80,6 +80,7 @@ class PeripheralDiscovery {
     required ArtifactDatabase db,
     required Future<List<String>> Function(List<String>) monitor,
     Set<String> takenNames = const {},
+
     /// The project's base platform text. Used to screen out regions the board
     /// already claims; omitting it only means that screen does not run.
     String? baseRepl,
@@ -98,18 +99,16 @@ class PeripheralDiscovery {
         registerableTypes: 0,
         note: ghidraEnabled
             ? 'Ghidra produced no decompilation for this firmware, so there '
-                'is no driver to read. Check the extraction in Tools ▸ System '
-                'Configuration.'
+                  'is no driver to read. Check the extraction in Tools ▸ System '
+                  'Configuration.'
             : 'Discovery reads the register map out of the firmware\'s own '
-                'driver, which needs Ghidra. Turn on the Ghidra module in '
-                'Tools ▸ System Configuration ▸ Modules — it installs itself '
-                'and a Java runtime on first use — then load the call graph '
-                'and try again.',
+                  'driver, which needs Ghidra. Turn on the Ghidra module in '
+                  'Tools ▸ System Configuration ▸ Modules — it installs itself '
+                  'and a Java runtime on first use — then load the call graph '
+                  'and try again.',
       );
     }
-    final sources = {
-      for (final r in rows) r.functionName: r.sourceText,
-    };
+    final sources = {for (final r in rows) r.functionName: r.sourceText};
 
     // The ELF's own section table says which addresses are ordinary memory.
     // Without it, flash constants and .bss globals look exactly like
@@ -124,8 +123,9 @@ class PeripheralDiscovery {
         // Sections with no permissions are not loaded at runtime — symtab,
         // the ELF headers — and they all report address 0.
         if (perms.replaceAll('-', '').isEmpty) continue;
-        mapped.add(MappedRange(
-            (m['start'] as num).toInt(), (m['end'] as num).toInt()));
+        mapped.add(
+          MappedRange((m['start'] as num).toInt(), (m['end'] as num).toInt()),
+        );
       }
     }
 
@@ -149,8 +149,7 @@ class PeripheralDiscovery {
     final claimed = parseBaseReplRanges(baseRepl ?? '');
     final regions = [
       for (final r in allRegions)
-        if (!claimed.any((c) => r.base <= c.end && c.start <= r.base))
-          r,
+        if (!claimed.any((c) => r.base <= c.end && c.start <= r.base)) r,
     ];
 
     final taken = Set<String>.from(takenNames);
@@ -165,12 +164,12 @@ class PeripheralDiscovery {
       proposals: proposals,
       regions: regions,
       catalogSize: catalog.length,
-      registerableTypes:
-          catalog.where((e) => e.knownSize && e.defaultConstructible).length,
+      registerableTypes: catalog
+          .where((e) => e.knownSize && e.defaultConstructible)
+          .length,
     );
   }
 }
-
 
 /// An address range the base platform already claims on the sysbus.
 typedef RegisteredRange = ({int start, int end});
@@ -190,8 +189,9 @@ typedef RegisteredRange = ({int start, int end});
 /// more. An entry with no `@ sysbus <addr>` clause (`Generic_UART`, the CPU)
 /// claims nothing, so it is skipped rather than treated as address 0.
 List<RegisteredRange> parseBaseReplRanges(String repl) {
-  final entry =
-      RegExp(r'^([A-Za-z_][\w.]*)\s*:.*@\s*sysbus\s+0x([0-9A-Fa-f]+)');
+  final entry = RegExp(
+    r'^([A-Za-z_][\w.]*)\s*:.*@\s*sysbus\s+0x([0-9A-Fa-f]+)',
+  );
   final size = RegExp(r'^\s+size\s*:\s*0x([0-9A-Fa-f]+)', caseSensitive: false);
 
   final out = <RegisteredRange>[];
@@ -230,13 +230,16 @@ List<RegisteredRange> parseBaseReplRanges(String repl) {
 /// the host, and nothing joining the two.
 PeripheralInstance withEndpoint(
   PeripheralInstance peripheral, {
-  required Map<CommsClass, CommsProtocolConfig> configs,
   Set<int> takenPorts = const {},
 }) {
   if (peripheral.endpoint != null) return peripheral;
   if (protocolOfType(peripheral.type) != CommsClass.uart) return peripheral;
   const protocol = CommsClass.uart;
-  final base = configs[protocol]?.port ?? defaultPort(protocol);
+  // The bus default, stepped past anything already taken. There is no stored
+  // base any more: a port the user typed moves the peripherals that have one
+  // (see [rebaseEndpointPorts]) rather than sitting in a config waiting for a
+  // peripheral that may never be created.
+  final base = defaultPort(protocol);
   return peripheral.copyWith(
     endpoint: SocketBridgeEndpoint(
       port: _freePort(base, takenPorts),
@@ -264,7 +267,6 @@ int _freePort(int base, Set<int> taken) {
 /// clear of any the platform already uses.
 List<PeripheralInstance> withEndpoints(
   Iterable<PeripheralInstance> peripherals, {
-  required Map<CommsClass, CommsProtocolConfig> configs,
   PlatformSpec? existing,
 }) {
   final taken = <int>{
@@ -273,68 +275,11 @@ List<PeripheralInstance> withEndpoints(
   };
   final out = <PeripheralInstance>[];
   for (final p in peripherals) {
-    final withIt = withEndpoint(p, configs: configs, takenPorts: taken);
+    final withIt = withEndpoint(p, takenPorts: taken);
     if (withIt.endpoint case final SocketBridgeEndpoint e) taken.add(e.port);
     out.add(withIt);
   }
   return out;
-}
-
-/// Moves [protocol]'s peripherals onto ports starting at [base].
-///
-/// The configured port used to be a seed consumed once, when a peripheral was
-/// first accepted; after that the peripheral owned its port and editing the
-/// setting moved nothing, while the panel went on showing the edited value.
-/// This is what makes the setting mean what it says.
-///
-/// Ports held by peripherals of *other* protocols are stepped over, in the
-/// same order and by the same rule as [withEndpoints], so a two-UART board
-/// lands on `base` and `base + 1`. Duplicates matter: `deriveEndpointCommands`
-/// refuses a platform that has any.
-///
-/// Peripherals without a socket endpoint are returned untouched — there is no
-/// port to move. Nothing else about the platform changes, and in particular
-/// the rendered `.repl` does not need regenerating: ports are not part of it
-/// (see `repl_renderer.dart`), they reach Renode as Monitor commands derived
-/// from this model at boot.
-PlatformSpec rebaseEndpointPorts(
-  PlatformSpec platform,
-  CommsClass protocol,
-  int base,
-) {
-  bool movable(PeripheralInstance p) =>
-      protocolOfType(p.type) == protocol && p.endpoint is SocketBridgeEndpoint;
-
-  if (!platform.peripherals.any(movable)) return platform;
-
-  final taken = <int>{
-    for (final p in platform.peripherals)
-      if (!movable(p))
-        if (p.endpoint case final SocketBridgeEndpoint e) e.port,
-  };
-
-  return platform.copyWith(
-    peripherals: [
-      for (final p in platform.peripherals)
-        if (!movable(p))
-          p
-        else
-          p.copyWith(
-            endpoint: switch (p.endpoint) {
-              final SocketBridgeEndpoint e => () {
-                  final port = _freePort(base, taken);
-                  taken.add(port);
-                  return SocketBridgeEndpoint(
-                    port: port,
-                    bridgeName: e.bridgeName,
-                    flushOnConnect: e.flushOnConnect,
-                  );
-                }(),
-              _ => p.endpoint,
-            },
-          ),
-    ],
-  );
 }
 
 /// Adds [peripherals] to [platform], refusing any name the base `.repl` or an
@@ -352,7 +297,5 @@ PlatformSpec acceptInto({
     taken.add(p.name);
     added.add(p);
   }
-  return platform.copyWith(
-    peripherals: [...platform.peripherals, ...added],
-  );
+  return platform.copyWith(peripherals: [...platform.peripherals, ...added]);
 }

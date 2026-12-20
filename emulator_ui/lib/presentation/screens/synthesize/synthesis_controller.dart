@@ -64,10 +64,7 @@ class SynthesisController {
   /// wiring to be issued when execution started. That is why a run had to
   /// boot the firmware before anything could connect to a peripheral.
   ({String? replContent, List<String> initCommands, List<String> endpoints})
-      _materialize(
-    Emulator emulator,
-    List<String>? configInitCommands,
-  ) {
+  _materialize(Emulator emulator, List<String>? configInitCommands) {
     final path = emulator.baseImagePath;
     final baseText = (path != null && File(path).existsSync())
         ? File(path).readAsStringSync()
@@ -79,8 +76,10 @@ class SynthesisController {
         endpoints: const [],
       );
     }
-    final materialized =
-        materializePlatform(emulator: emulator, baseReplText: baseText);
+    final materialized = materializePlatform(
+      emulator: emulator,
+      baseReplText: baseText,
+    );
     for (final d in materialized.drift) {
       debugPrint('Platform drift: $d');
     }
@@ -117,15 +116,17 @@ class SynthesisController {
     final settled = state.report.settled;
     if (settled.isEmpty) return emulator;
     discovery.accept(settled.map((p) => p.peripheral));
-    debugPrint('Discovery: added ${settled.length} peripheral(s) '
-        'to the platform');
+    debugPrint(
+      'Discovery: added ${settled.length} peripheral(s) '
+      'to the platform',
+    );
     return ref.read(currentEmulatorProvider) ?? emulator;
   }
 
   Future<CommsSessionScope> _acquireComms(Emulator emulator) =>
       CommsSessionScope.acquire(
         emulator: emulator,
-        tabConfigs: ref.read(commsProtocolConfigProvider),
+        tabConfigs: ref.read(commsDeviceConfigProvider),
         links: ref.read(commsLinkServiceProvider),
       );
 
@@ -225,8 +226,10 @@ class SynthesisController {
         status: 'Emulation running...',
       );
 
-      _subscribeSynthesizerEvents(emulator,
-          persistResolvedHooks: persistResolvedHooks);
+      _subscribeSynthesizerEvents(
+        emulator,
+        persistResolvedHooks: persistResolvedHooks,
+      );
 
       final hookPreferences = ref.read(hookPreferencesProvider);
       final hookBindings = ref.read(hookBindingsProvider);
@@ -242,14 +245,15 @@ class SynthesisController {
       // excluded: their peripheral covers them, and grouping would stub them
       // and cut the firmware's driver off from it.
       final symbolGroups =
-          SymbolGroupClassifier(catalog: ref.read(hookCatalogProvider))
-              .classify(
-        emulator.cachedCallGraph?.symbols.keys ?? const <String>[],
-        exclude: <String>{
-          for (final e in emulator.commsAssignments.entries)
-            if (comms.configs[e.value.protocol]?.attached ?? false) e.key,
-        },
-      );
+          SymbolGroupClassifier(
+            catalog: ref.read(hookCatalogProvider),
+          ).classify(
+            emulator.cachedCallGraph?.symbols.keys ?? const <String>[],
+            exclude: <String>{
+              for (final e in emulator.commsAssignments.entries)
+                if (comms.configs[e.value.protocol]?.attached ?? false) e.key,
+            },
+          );
       await orchestrator.runSynthesizer(
         elfPath: elfPath,
         baseImagePath: baseImagePath,
@@ -448,8 +452,10 @@ class SynthesisController {
     });
   }
 
-  void _subscribeSynthesizerEvents(Emulator emulator,
-      {bool persistResolvedHooks = true}) {
+  void _subscribeSynthesizerEvents(
+    Emulator emulator, {
+    bool persistResolvedHooks = true,
+  }) {
     final orchestrator = ref.read(emulationOrchestratorProvider);
     _synthEventSub?.cancel();
     _synthEventSub = orchestrator.synthesizerWorkflow.events.listen((event) {
@@ -487,7 +493,8 @@ class SynthesisController {
         // elapsed timer) and restart the timestamp at the LLM call.
         ref.read(synthesisProgressProvider.notifier).state = current.copyWith(
           currentSymbol: event.symbol,
-          status: 'LLM generating: ${event.symbol} '
+          status:
+              'LLM generating: ${event.symbol} '
               '(${event.modelTag})',
           countdownStart: DateTime.now(),
           llmActive: true,
@@ -498,7 +505,8 @@ class SynthesisController {
         // do that when the synthesizer actually installs the hook.
         ref.read(synthesisProgressProvider.notifier).state = current.copyWith(
           currentSymbol: event.symbol,
-          status: 'LLM produced hook for ${event.symbol} '
+          status:
+              'LLM produced hook for ${event.symbol} '
               '(fidelity ${event.fidelity.toStringAsFixed(2)})',
           countdownStart: DateTime.now(),
           llmActive: false,
@@ -509,7 +517,8 @@ class SynthesisController {
         // own (symbol-exhausted path).
         ref.read(synthesisProgressProvider.notifier).state = current.copyWith(
           currentSymbol: event.symbol,
-          status: 'LLM failed for ${event.symbol} — continuing '
+          status:
+              'LLM failed for ${event.symbol} — continuing '
               '(${event.reason})',
           countdownStart: DateTime.now(),
           llmActive: false,
@@ -538,7 +547,8 @@ class SynthesisController {
         // project JSON.
         if (result.manifest != null && emulator.emulatorPath != null) {
           unawaited(
-              _writeManifestToDisk(emulator.emulatorPath!, result.manifest!));
+            _writeManifestToDisk(emulator.emulatorPath!, result.manifest!),
+          );
         }
         unawaited(ref.read(autosaveControllerProvider).trigger());
       }

@@ -91,11 +91,15 @@ Future<void> main(List<String> args) async {
     // Open ELF: no engine started, no source connected. Call-graph loading
     // used to depend on the status-bar widget having connected the source as
     // a side effect of building, so it broke the moment that widget changed.
-    _check(!orchestrator.callGraphSource.isConnected,
-        'call-graph source starts disconnected');
+    _check(
+      !orchestrator.callGraphSource.isConnected,
+      'call-graph source starts disconnected',
+    );
     final graph = await orchestrator.generateCallGraph(elfPath);
-    _check(graph.symbols.isNotEmpty,
-        'call graph loads anyway: ${graph.symbols.length} symbols');
+    _check(
+      graph.symbols.isNotEmpty,
+      'call graph loads anyway: ${graph.symbols.length} symbols',
+    );
 
     final firmware = await ArtifactLibraryService(artifactDb).processElfFile(
       elfFilePath: elfPath,
@@ -107,11 +111,15 @@ Future<void> main(List<String> args) async {
     // Same again: nothing has started the engine. Discovery is a read, so it
     // brings the engine up itself rather than telling the user to go kick off
     // a synthesis run before they can look at their own firmware.
-    _check(!orchestrator.emulationController.isConnected,
-        'engine starts disconnected');
+    _check(
+      !orchestrator.emulationController.isConnected,
+      'engine starts disconnected',
+    );
     await orchestrator.engineLifecycle.start();
-    _check(await orchestrator.emulationController.connect(),
-        'engine connects on demand');
+    _check(
+      await orchestrator.emulationController.connect(),
+      'engine connects on demand',
+    );
     final baseText = File(replPath).readAsStringSync();
     final report = await const PeripheralDiscovery().run(
       elfHash: elfHash,
@@ -120,73 +128,93 @@ Future<void> main(List<String> args) async {
       takenNames: baseReplNames(baseText),
     );
     if (report.note != null) stdout.writeln('     note: ${report.note}');
-    stdout.writeln('     ${report.regions.length} region(s), '
-        '${report.registerableTypes}/${report.catalogSize} usable types');
+    stdout.writeln(
+      '     ${report.regions.length} region(s), '
+      '${report.registerableTypes}/${report.catalogSize} usable types',
+    );
     for (final p in report.proposals) {
-      stdout.writeln('     - ${p.peripheral.name}: ${p.peripheral.type}'
-          '${p.ambiguous ? '  [ambiguous]' : ''}'
-          '${p.isShim ? '  [shim]' : ''}');
+      stdout.writeln(
+        '     - ${p.peripheral.name}: ${p.peripheral.type}'
+        '${p.ambiguous ? '  [ambiguous]' : ''}'
+        '${p.isShim ? '  [shim]' : ''}',
+      );
     }
     final settled = report.settled;
-    _check(settled.isNotEmpty, 'discovery settled on ${settled.length} '
-        'peripheral(s) with no human in the loop');
+    _check(
+      settled.isNotEmpty,
+      'discovery settled on ${settled.length} '
+      'peripheral(s) with no human in the loop',
+    );
 
     stdout.writeln('== 4. accept into the project ==');
-    final configs = resolveCommsConfigs(
-      classes: const {CommsClass.i2c, CommsClass.spi, CommsClass.uart},
-      overrides: const {
-        // The only choice a person makes: attach a host device to UART.
-        CommsClass.uart: CommsProtocolConfig(port: 13400, attached: true),
-      },
-    );
     emulator = emulator.copyWith(
-      commsConfigs: configs,
       platform: acceptInto(
         platform: emulator.platform,
-        peripherals: [
-          for (final p in settled) withEndpoint(p.peripheral, configs: configs),
-        ],
+        peripherals: [for (final p in settled) withEndpoint(p.peripheral)],
         baseRepl: baseText,
       ),
     );
     emulator = storeRenderedPlatform(
-        emulator: emulator, baseReplText: baseText);
-    _check(emulator.platform.peripherals.isNotEmpty,
-        'platform holds ${emulator.platform.peripherals.length} peripheral(s)');
+      emulator: emulator,
+      baseReplText: baseText,
+    );
+    _check(
+      emulator.platform.peripherals.isNotEmpty,
+      'platform holds ${emulator.platform.peripherals.length} peripheral(s)',
+    );
     final uart = emulator.platform.peripherals
         .where((p) => protocolOfType(p.type) == CommsClass.uart)
         .toList();
-    _check(uart.length == 1, 'exactly one UART, named "${uart.map((u) => u.name).join()}"');
+    _check(
+      uart.length == 1,
+      'exactly one UART, named "${uart.map((u) => u.name).join()}"',
+    );
     _check(uart.single.endpoint != null, 'it has an endpoint to connect to');
 
     stdout.writeln('== 5. boot what the project describes ==');
     final boot = materializePlatform(
-        emulator: emulator, baseReplText: baseText);
+      emulator: emulator,
+      baseReplText: baseText,
+    );
     for (final d in boot.drift) {
       stdout.writeln('     drift: $d');
     }
-    _check(boot.replText.contains(uart.single.type),
-        'derived .repl declares ${uart.single.type}');
-    _check(boot.endpointCommands.length == 2,
-        'endpoint commands derived: ${boot.endpointCommands.join(' | ')}');
+    _check(
+      boot.replText.contains(uart.single.type),
+      'derived .repl declares ${uart.single.type}',
+    );
+    _check(
+      boot.endpointCommands.length == 2,
+      'endpoint commands derived: ${boot.endpointCommands.join(' | ')}',
+    );
 
-    await orchestrator.emulationController
-        .load(replPath, elfPath,
-            replContent: boot.replText,
-            endpointCommands: boot.endpointCommands);
-    await orchestrator.emulationController
-        .start();
+    await orchestrator.emulationController.load(
+      replPath,
+      elfPath,
+      replContent: boot.replText,
+      endpointCommands: boot.endpointCommands,
+    );
+    await orchestrator.emulationController.start();
     _check(true, 'emulation started');
 
     stdout.writeln('== 6. attach and talk ==');
+    // The only choice a person makes: a host device on each UART.
+    final configs = <String, CommsDeviceConfig>{
+      for (final p in emulator.platform.peripherals)
+        if (protocolOfType(p.type) == CommsClass.uart)
+          p.name: const CommsDeviceConfig(attached: true),
+    };
+    emulator = emulator.copyWith(commsDevices: configs);
     final session = await startCommsSession(
       emulator: emulator,
       configs: configs,
       links: links,
       log: (m) => stdout.writeln('     $m'),
     );
-    _check(session.attached.isNotEmpty,
-        'attached to ${session.attached.join(', ')}');
+    _check(
+      session.attached.isNotEmpty,
+      'attached to ${session.attached.join(', ')}',
+    );
 
     final link = links.link(uart.single.name);
     _check(link != null && link.isConnected, 'link is live');
@@ -194,8 +222,10 @@ Future<void> main(List<String> args) async {
     if (link != null) {
       final banner = await _collect(link, const Duration(seconds: 6));
       stdout.writeln('     <- ${banner.trim().replaceAll('\n', '\n        ')}');
-      _check(banner.contains('Dispensing Cabinet'),
-          'firmware output reached the host');
+      _check(
+        banner.contains('Dispensing Cabinet'),
+        'firmware output reached the host',
+      );
 
       link.writeString('STAT\r\n');
       stdout.writeln('     -> STAT');
@@ -205,16 +235,14 @@ Future<void> main(List<String> args) async {
     }
 
     stdout.writeln('== 7. the terminal path, with no device configured ==');
-    // This is what the UI's terminal rail does: no CommsProtocolConfig says
+    // This is what the UI's terminal rail does: no CommsDeviceConfig says
     // `attached`, so startCommsSession opens nothing. A person wanting to type
     // at a UART is a different intent from configuring a host device, and it
     // works without one.
-    final terminalConfigs = resolveCommsConfigs(
-      classes: const {CommsClass.uart},
-      overrides: const {},
+    _check(
+      emulator.commsDevices.values.every((c) => !c.attached),
+      'no host device is configured',
     );
-    _check(terminalConfigs[CommsClass.uart]!.attached == false,
-        'no host device is configured');
 
     final endpoint = uart.single.endpoint! as SocketBridgeEndpoint;
     final terminal = await links.attach(
@@ -231,8 +259,10 @@ Future<void> main(List<String> args) async {
     stdout.writeln('     -> BIN LIST');
     final bins = await _collect(terminal, const Duration(seconds: 5));
     stdout.writeln('     <- ${bins.trim().replaceAll('\n', '\n        ')}');
-    _check(bins.contains('Acetaminophen'),
-        'the firmware answered a typed command');
+    _check(
+      bins.contains('Acetaminophen'),
+      'the firmware answered a typed command',
+    );
     _check(banner2.isNotEmpty || bins.isNotEmpty, 'traffic flowed');
     await links.detach(uart.single.name);
 
@@ -251,16 +281,17 @@ Future<void> main(List<String> args) async {
     orchestrator.dispose();
   }
 
-  stdout.writeln(_failures == 0
-      ? '\nAll checks passed.'
-      : '\n$_failures check(s) FAILED.');
+  stdout.writeln(
+    _failures == 0 ? '\nAll checks passed.' : '\n$_failures check(s) FAILED.',
+  );
   exit(_failures == 0 ? 0 : 1);
 }
 
 Future<String> _collect(PeripheralLink link, Duration window) async {
   final buf = StringBuffer();
-  final sub = link.bytes
-      .listen((d) => buf.write(utf8.decode(d, allowMalformed: true)));
+  final sub = link.bytes.listen(
+    (d) => buf.write(utf8.decode(d, allowMalformed: true)),
+  );
   await Future<void>.delayed(window);
   await sub.cancel();
   return buf.toString();

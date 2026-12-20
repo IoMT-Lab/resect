@@ -17,7 +17,7 @@ import 'device_handler.dart';
 /// `hooks` is gone. There are no comms hooks: the firmware's own driver runs
 /// against a modeled peripheral, so there is nothing to intercept.
 typedef CommsSessionResult = ({
-  Map<CommsClass, CommsProtocolConfig> configs,
+  Map<String, CommsDeviceConfig> configs,
   Map<CommsClass, CommsProtocolStatus> status,
   Set<String> attached,
 });
@@ -46,7 +46,7 @@ CommsClass? protocolOfType(String replType) {
 ///
 /// Returns a fresh instance per call: [ScriptedDeviceHandler] buffers partial
 /// lines, so two links must not share one.
-DeviceHandler deviceHandlerFor(CommsProtocolConfig config) =>
+DeviceHandler deviceHandlerFor(CommsDeviceConfig config) =>
     switch (config.handler) {
       CommsDeviceHandlerKind.silent => const SilentDeviceHandler(),
       CommsDeviceHandlerKind.echo => const EchoDeviceHandler(),
@@ -63,23 +63,31 @@ DeviceHandler deviceHandlerFor(CommsProtocolConfig config) =>
 /// model into Renode. Under the old UDP scheme a missing server wedged the
 /// emulator on the first read.
 ///
-/// [handlerFor] overrides the built-in device per protocol — the seam the
+/// [handlerFor] overrides the built-in device per peripheral — the seam the
 /// peripheral-interaction UI plugs into. It existed before and no caller ever
 /// passed it.
 Future<CommsSessionResult> startCommsSession({
   required Emulator emulator,
-  required Map<CommsClass, CommsProtocolConfig> configs,
+  required Map<String, CommsDeviceConfig> configs,
   required CommsLinkService links,
-  DeviceHandler Function(CommsClass cls)? handlerFor,
+  DeviceHandler Function(String peripheral)? handlerFor,
+
   /// Where Renode is. Null means `RENODE_HOST`, falling back to localhost —
   /// serial ports are opened by Renode and listen wherever it runs.
   String? host,
   void Function(String msg)? log,
 }) async {
   final emit = log ?? stderr.writeln;
+  // Still reported per protocol, because that is the grain its one consumer
+  // asks in: auto-tune wants to know whether a bus is served, not which of
+  // its peripherals is. A bus counts as attached when any peripheral on it
+  // is, and reports that peripheral's port.
   final status = <CommsClass, CommsProtocolStatus>{
-    for (final e in configs.entries)
-      e.key: (attached: e.value.attached, port: e.value.port),
+    for (final p in emulator.platform.peripherals)
+      if (protocolOfType(p.type) case final protocol?)
+        if (p.endpoint case final SocketBridgeEndpoint endpoint)
+          if (configs[p.name]?.attached ?? false)
+            protocol: (attached: true, port: endpoint.port),
   };
 
   final attached = <String>{};
@@ -88,10 +96,10 @@ Future<CommsSessionResult> startCommsSession({
     if (endpoint is! SocketBridgeEndpoint) continue;
     final protocol = protocolOfType(p.type);
     if (protocol == null) continue;
-    final config = configs[protocol];
+    final config = configs[p.name];
     if (config == null || !config.attached) continue;
 
-    final handler = handlerFor?.call(protocol) ?? deviceHandlerFor(config);
+    final handler = handlerFor?.call(p.name) ?? deviceHandlerFor(config);
     try {
       await links.attach(
         peripheral: p.name,
@@ -100,12 +108,16 @@ Future<CommsSessionResult> startCommsSession({
         host: host,
       );
       attached.add(p.name);
-      emit('Comms: ${p.name} (${protocol.name}) attached on tcp/'
-          '${endpoint.port} (${config.handler.name})');
+      emit(
+        'Comms: ${p.name} (${protocol.name}) attached on tcp/'
+        '${endpoint.port} (${config.handler.name})',
+      );
     } on LinkUnavailableException catch (e) {
-      emit('Comms: ${p.name} endpoint on tcp/${endpoint.port} unreachable '
-          '($e). The firmware still runs — its peripheral works whether or '
-          'not a host device is listening.');
+      emit(
+        'Comms: ${p.name} endpoint on tcp/${endpoint.port} unreachable '
+        '($e). The firmware still runs — its peripheral works whether or '
+        'not a host device is listening.',
+      );
     }
   }
 
@@ -114,7 +126,9 @@ Future<CommsSessionResult> startCommsSession({
 
 /// Detach exactly the links a [startCommsSession] call made.
 Future<void> stopCommsSession(
-    CommsLinkService links, Set<String> attached) async {
+  CommsLinkService links,
+  Set<String> attached,
+) async {
   for (final name in attached) {
     await links.detach(name);
   }

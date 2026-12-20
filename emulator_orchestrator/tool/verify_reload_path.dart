@@ -52,7 +52,9 @@ void _check(bool ok, String what) {
 
 Future<void> main(List<String> args) async {
   if (args.isEmpty) {
-    stderr.writeln('usage: dart run tool/verify_reload_path.dart <project.emu>');
+    stderr.writeln(
+      'usage: dart run tool/verify_reload_path.dart <project.emu>',
+    );
     exit(2);
   }
 
@@ -63,7 +65,9 @@ Future<void> main(List<String> args) async {
     exit(2);
   }
   final boot = materializePlatform(
-      emulator: emu, baseReplText: File(basePath).readAsStringSync());
+    emulator: emu,
+    baseReplText: File(basePath).readAsStringSync(),
+  );
 
   stdout
     ..writeln('project     : ${emu.name}')
@@ -72,8 +76,10 @@ Future<void> main(List<String> args) async {
     stdout.writeln('  endpoint  : $c');
   }
   if (boot.endpointCommands.isEmpty) {
-    stderr.writeln('\nThis project opens no serial ports, so it cannot show '
-        'the failure. Use one with a discovered UART.');
+    stderr.writeln(
+      '\nThis project opens no serial ports, so it cannot show '
+      'the failure. Use one with a discovered UART.',
+    );
     exit(2);
   }
 
@@ -81,9 +87,9 @@ Future<void> main(List<String> args) async {
   // commands name has to exist on the sysbus, or Renode rejects the connect.
   final named = <String>{
     for (final c in boot.endpointCommands)
-      ...RegExp(r'sysbus\.([A-Za-z_][A-Za-z0-9_]*)')
-          .allMatches(c)
-          .map((m) => m.group(1)!),
+      ...RegExp(
+        r'sysbus\.([A-Za-z_][A-Za-z0-9_]*)',
+      ).allMatches(c).map((m) => m.group(1)!),
   };
 
   final artifactDb = ArtifactDatabase();
@@ -98,7 +104,9 @@ Future<void> main(List<String> args) async {
       emulationController: engine.controller,
       callGraphSource: GhidraCallGraphSource(
         signaturesService: SignaturesService(
-            db: artifactDb, ghidraInstaller: GhidraInstaller()),
+          db: artifactDb,
+          ghidraInstaller: GhidraInstaller(),
+        ),
         callGraphService: CallGraphService(db: artifactDb),
       ),
       traceSource: engine.traceSource,
@@ -107,8 +115,10 @@ Future<void> main(List<String> args) async {
     );
 
     await engine.lifecycle.start();
-    _check(!engine.controller.isConnected,
-        'run starts with the control channel down, as a loaded project does');
+    _check(
+      !engine.controller.isConnected,
+      'run starts with the control channel down, as a loaded project does',
+    );
 
     try {
       await orchestrator.restartEmulation(
@@ -131,11 +141,14 @@ Future<void> main(List<String> args) async {
 
     // Ask Renode what it actually booted, rather than trusting what we sent.
     // `peripherals` is the listing; bare `sysbus` prints the bus's own API.
-    final peripherals =
-        (await engine.controller.execMonitor(['peripherals'])).join('\n');
+    final peripherals = (await engine.controller.execMonitor([
+      'peripherals',
+    ])).join('\n');
     for (final n in named) {
-      _check(peripherals.contains(n),
-          'Renode booted a platform that has "$n" on the sysbus');
+      _check(
+        peripherals.contains(n),
+        'Renode booted a platform that has "$n" on the sysbus',
+      );
     }
 
     // Booting is not the point; talking to the firmware is. Attach over the
@@ -145,7 +158,7 @@ Future<void> main(List<String> args) async {
     final links = CommsLinkService();
     final attached = await startCommsSession(
       emulator: emu,
-      configs: emu.commsConfigs,
+      configs: emu.commsDevices,
       links: links,
       handlerFor: (_) => const SilentDeviceHandler(),
       log: (_) {},
@@ -159,9 +172,11 @@ Future<void> main(List<String> args) async {
           .bytes
           .first
           .timeout(const Duration(seconds: 20), onTimeout: () => const []);
-      _check(chatter.isNotEmpty,
-          'the firmware talks over $name: '
-          '"${String.fromCharCodes(chatter).trim()}"');
+      _check(
+        chatter.isNotEmpty,
+        'the firmware talks over $name: '
+        '"${String.fromCharCodes(chatter).trim()}"',
+      );
     }
     await stopCommsSession(links, attached.attached);
     await links.dispose();
@@ -170,7 +185,8 @@ Future<void> main(List<String> args) async {
   }
 
   stdout.writeln(
-      '\n${_failures == 0 ? 'PASS' : 'FAIL ($_failures)'} — a saved project '
-      'boots on a cold start, twice against the same Renode.');
+    '\n${_failures == 0 ? 'PASS' : 'FAIL ($_failures)'} — a saved project '
+    'boots on a cold start, twice against the same Renode.',
+  );
   exit(_failures == 0 ? 0 : 1);
 }

@@ -1,7 +1,11 @@
 import 'dart:async';
 
-import 'package:emulator_orchestrator/data/database/artifact_database.dart' show Artifact;
+import 'package:emulator_orchestrator/data/database/artifact_database.dart'
+    show Artifact;
 import 'package:emulator_orchestrator/data/models/comms_assignment.dart';
+import 'package:emulator_orchestrator/data/models/platform_spec.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/comms_session.dart'
+    show protocolOfType;
 import 'package:emulator_orchestrator/data/models/symbol.dart';
 import 'package:emulator_orchestrator/services/hooks/scope_suggester.dart';
 import 'package:flutter/material.dart';
@@ -65,20 +69,20 @@ class _Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: AppTheme.border)),
+    padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+    decoration: const BoxDecoration(
+      border: Border(bottom: BorderSide(color: AppTheme.border)),
+    ),
+    child: const Text(
+      'METADATA',
+      style: TextStyle(
+        color: AppTheme.textPrimary,
+        fontSize: 11,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 3,
       ),
-      child: const Text(
-        'METADATA',
-        style: TextStyle(
-          color: AppTheme.textPrimary,
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 3,
-        ),
-      ),
-    );
+    ),
+  );
 }
 
 class _EmptyState extends StatelessWidget {
@@ -86,15 +90,15 @@ class _EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const Center(
-      child: Padding(
-        padding: EdgeInsets.all(24),
-        child: Text(
-          'Select a function in the graph or the Symbols list to view its details.',
-          style: TextStyle(color: AppTheme.textMuted, fontSize: 12, height: 1.5),
-          textAlign: TextAlign.center,
-        ),
+    child: Padding(
+      padding: EdgeInsets.all(24),
+      child: Text(
+        'Select a function in the graph or the Symbols list to view its details.',
+        style: TextStyle(color: AppTheme.textMuted, fontSize: 12, height: 1.5),
+        textAlign: TextAlign.center,
       ),
-    );
+    ),
+  );
 }
 
 class _CenteredSpinner extends StatelessWidget {
@@ -102,12 +106,12 @@ class _CenteredSpinner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const Center(
-      child: SizedBox(
-        width: 18,
-        height: 18,
-        child: CircularProgressIndicator(strokeWidth: 1.5),
-      ),
-    );
+    child: SizedBox(
+      width: 18,
+      height: 18,
+      child: CircularProgressIndicator(strokeWidth: 1.5),
+    ),
+  );
 }
 
 class _ErrorBlock extends StatelessWidget {
@@ -116,15 +120,15 @@ class _ErrorBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Center(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Text(
-          message,
-          style: const TextStyle(color: AppTheme.textMuted, fontSize: 11),
-          textAlign: TextAlign.center,
-        ),
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Text(
+        message,
+        style: const TextStyle(color: AppTheme.textMuted, fontSize: 11),
+        textAlign: TextAlign.center,
       ),
-    );
+    ),
+  );
 }
 
 class _Details extends ConsumerWidget {
@@ -135,81 +139,81 @@ class _Details extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-      children: [
-        const _MutedLabel('FUNCTION'),
-        const SizedBox(height: 4),
-        SelectableText(
-          symbol.name,
-          style: const TextStyle(
-            color: AppTheme.textPrimary,
-            fontSize: 14,
-            fontFamily: 'monospace',
-            fontWeight: FontWeight.w500,
+    padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+    children: [
+      const _MutedLabel('FUNCTION'),
+      const SizedBox(height: 4),
+      SelectableText(
+        symbol.name,
+        style: const TextStyle(
+          color: AppTheme.textPrimary,
+          fontSize: 14,
+          fontFamily: 'monospace',
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      const SizedBox(height: 16),
+      const _MutedLabel('INSTRUCTIONS'),
+      const SizedBox(height: 4),
+      Text(
+        '${symbol.numInstructions}',
+        style: const TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+      ),
+      const SizedBox(height: 20),
+      const Divider(height: 1, color: AppTheme.border),
+      const SizedBox(height: 16),
+      _ForceOverrideDropdown(symbolName: symbol.name),
+      const SizedBox(height: 14),
+      _PreferredHookDropdown(symbolName: symbol.name),
+      const SizedBox(height: 16),
+      const Divider(height: 1, color: AppTheme.border),
+      const SizedBox(height: 16),
+      _MutedLabel('CALLS (${symbol.calledSymbols.length})'),
+      const SizedBox(height: 6),
+      if (symbol.calledSymbols.isEmpty)
+        const Text(
+          'No outgoing calls',
+          style: TextStyle(
+            color: AppTheme.textMuted,
+            fontSize: 11,
+            fontStyle: FontStyle.italic,
+          ),
+        )
+      else
+        ...symbol.calledSymbols.entries.map(
+          (entry) => _LinkRow(
+            icon: Icons.arrow_forward,
+            name: entry.key,
+            trailing: '×${entry.value}',
+            onTap: () =>
+                ref.read(selectedSymbolProvider.notifier).state = entry.key,
           ),
         ),
-        const SizedBox(height: 16),
-        const _MutedLabel('INSTRUCTIONS'),
-        const SizedBox(height: 4),
-        Text(
-          '${symbol.numInstructions}',
-          style: const TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+      const SizedBox(height: 16),
+      const Divider(height: 1, color: AppTheme.border),
+      const SizedBox(height: 16),
+      _MutedLabel('CALLED BY (${callers.length})'),
+      const SizedBox(height: 6),
+      if (callers.isEmpty)
+        const Text(
+          'No incoming calls',
+          style: TextStyle(
+            color: AppTheme.textMuted,
+            fontSize: 11,
+            fontStyle: FontStyle.italic,
+          ),
+        )
+      else
+        ...callers.map(
+          (caller) => _LinkRow(
+            icon: Icons.arrow_back,
+            name: caller,
+            onTap: () =>
+                ref.read(selectedSymbolProvider.notifier).state = caller,
+          ),
         ),
-        const SizedBox(height: 20),
-        const Divider(height: 1, color: AppTheme.border),
-        const SizedBox(height: 16),
-        _ForceOverrideDropdown(symbolName: symbol.name),
-        const SizedBox(height: 14),
-        _PreferredHookDropdown(symbolName: symbol.name),
-        const SizedBox(height: 16),
-        const Divider(height: 1, color: AppTheme.border),
-        const SizedBox(height: 16),
-        _MutedLabel('CALLS (${symbol.calledSymbols.length})'),
-        const SizedBox(height: 6),
-        if (symbol.calledSymbols.isEmpty)
-          const Text(
-            'No outgoing calls',
-            style: TextStyle(
-              color: AppTheme.textMuted,
-              fontSize: 11,
-              fontStyle: FontStyle.italic,
-            ),
-          )
-        else
-          ...symbol.calledSymbols.entries.map(
-            (entry) => _LinkRow(
-              icon: Icons.arrow_forward,
-              name: entry.key,
-              trailing: '×${entry.value}',
-              onTap: () =>
-                  ref.read(selectedSymbolProvider.notifier).state = entry.key,
-            ),
-          ),
-        const SizedBox(height: 16),
-        const Divider(height: 1, color: AppTheme.border),
-        const SizedBox(height: 16),
-        _MutedLabel('CALLED BY (${callers.length})'),
-        const SizedBox(height: 6),
-        if (callers.isEmpty)
-          const Text(
-            'No incoming calls',
-            style: TextStyle(
-              color: AppTheme.textMuted,
-              fontSize: 11,
-              fontStyle: FontStyle.italic,
-            ),
-          )
-        else
-          ...callers.map(
-            (caller) => _LinkRow(
-              icon: Icons.arrow_back,
-              name: caller,
-              onTap: () =>
-                  ref.read(selectedSymbolProvider.notifier).state = caller,
-            ),
-          ),
-      ],
-    );
+    ],
+  );
 }
 
 class _MutedLabel extends StatelessWidget {
@@ -218,14 +222,14 @@ class _MutedLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Text(
-      text,
-      style: const TextStyle(
-        color: AppTheme.textMuted,
-        fontSize: 10,
-        fontWeight: FontWeight.w600,
-        letterSpacing: 2,
-      ),
-    );
+    text,
+    style: const TextStyle(
+      color: AppTheme.textMuted,
+      fontSize: 10,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 2,
+    ),
+  );
 }
 
 class _LinkRow extends StatelessWidget {
@@ -243,36 +247,33 @@ class _LinkRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(
-          children: [
-            Icon(icon, size: 11, color: AppTheme.textMuted),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                name,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: AppTheme.textPrimary,
-                  fontSize: 12,
-                  fontFamily: 'monospace',
-                ),
+    onTap: onTap,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Icon(icon, size: 11, color: AppTheme.textMuted),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              name,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 12,
+                fontFamily: 'monospace',
               ),
             ),
-            if (trailing != null)
-              Text(
-                trailing!,
-                style: const TextStyle(
-                  color: AppTheme.textMuted,
-                  fontSize: 11,
-                ),
-              ),
-          ],
-        ),
+          ),
+          if (trailing != null)
+            Text(
+              trailing!,
+              style: const TextStyle(color: AppTheme.textMuted, fontSize: 11),
+            ),
+        ],
       ),
-    );
+    ),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -294,12 +295,14 @@ class _ForceOverrideDropdown extends ConsumerWidget {
     if (commsLockReason != null) {
       final emulator = ref.watch(currentEmulatorProvider);
       final assignment = emulator?.commsAssignments[symbolName];
-      final configs = ref.watch(commsProtocolConfigProvider);
-      final config =
-          assignment == null ? null : configs[assignment.protocol];
-      final label = assignment == null || config == null
+      final configs = ref.watch(commsDeviceConfigProvider);
+      final label = assignment == null
           ? '—'
-          : _commsHookLabel(assignment, config);
+          : _commsHookLabel(
+              assignment,
+              emulator?.platform ?? const PlatformSpec(),
+              configs,
+            );
       return _ReadOnlyHookSlot(
         label: 'FORCE OVERRIDE',
         value: label,
@@ -391,8 +394,9 @@ class _ScopeFieldState extends ConsumerState<_ScopeField> {
     // cursor when the value is unchanged.
     if (widget.value != _controller.text) {
       _controller.text = widget.value;
-      _controller.selection =
-          TextSelection.collapsed(offset: widget.value.length);
+      _controller.selection = TextSelection.collapsed(
+        offset: widget.value.length,
+      );
     }
   }
 
@@ -416,47 +420,43 @@ class _ScopeFieldState extends ConsumerState<_ScopeField> {
 
   @override
   Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const _MutedLabel('SCOPE'),
-          const SizedBox(height: 6),
-          Container(
-            decoration: BoxDecoration(
-              color: AppTheme.bgCanvas,
-              border: Border.all(color: AppTheme.border),
-            ),
-            child: TextField(
-              controller: _controller,
-              onChanged: _onChanged,
-              style: const TextStyle(
-                color: AppTheme.textPrimary,
-                fontSize: 12,
-                fontFamily: 'monospace',
-              ),
-              decoration: const InputDecoration(
-                isDense: true,
-                contentPadding:
-                    EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                border: InputBorder.none,
-                hintText: 'unscoped',
-                hintStyle: TextStyle(
-                  color: AppTheme.textDisabled,
-                  fontSize: 12,
-                ),
-              ),
-            ),
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const _MutedLabel('SCOPE'),
+      const SizedBox(height: 6),
+      Container(
+        decoration: BoxDecoration(
+          color: AppTheme.bgCanvas,
+          border: Border.all(color: AppTheme.border),
+        ),
+        child: TextField(
+          controller: _controller,
+          onChanged: _onChanged,
+          style: const TextStyle(
+            color: AppTheme.textPrimary,
+            fontSize: 12,
+            fontFamily: 'monospace',
           ),
-          const SizedBox(height: 4),
-          const Text(
-            'Renode hook scope. Empty = unscoped.',
-            style: TextStyle(
-              color: AppTheme.textMuted,
-              fontSize: 10,
-              fontStyle: FontStyle.italic,
-            ),
+          decoration: const InputDecoration(
+            isDense: true,
+            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            border: InputBorder.none,
+            hintText: 'unscoped',
+            hintStyle: TextStyle(color: AppTheme.textDisabled, fontSize: 12),
           ),
-        ],
-      );
+        ),
+      ),
+      const SizedBox(height: 4),
+      const Text(
+        'Renode hook scope. Empty = unscoped.',
+        style: TextStyle(
+          color: AppTheme.textMuted,
+          fontSize: 10,
+          fontStyle: FontStyle.italic,
+        ),
+      ),
+    ],
+  );
 }
 
 class _PreferredHookDropdown extends ConsumerWidget {
@@ -473,7 +473,8 @@ class _PreferredHookDropdown extends ConsumerWidget {
     if (commsLockReason != null) {
       return _ReadOnlyHookSlot(
         label: 'PREFERRED HOOK',
-        value: 'Not applicable — comms-classified symbols skip synthesis '
+        value:
+            'Not applicable — comms-classified symbols skip synthesis '
             'iteration.',
         tooltip: commsLockReason,
         italic: true,
@@ -510,7 +511,9 @@ class _PreferredHookDropdown extends ConsumerWidget {
 /// comms class (i2c / spi / uart, not `unclassified`) is non-overridable;
 /// the debug path is to reclassify it to `unclassified` in the Comms tab.
 String? _commsLockReasonFor(WidgetRef ref, String symbolName) {
-  final assignment = ref.watch(currentEmulatorProvider)?.commsAssignments[symbolName];
+  final assignment = ref
+      .watch(currentEmulatorProvider)
+      ?.commsAssignments[symbolName];
   if (assignment == null) return null;
   switch (assignment.protocol) {
     case CommsClass.i2c:
@@ -528,11 +531,24 @@ String? _commsLockReasonFor(WidgetRef ref, String symbolName) {
 /// Nothing happens to it: the firmware's own driver runs, against a modeled
 /// peripheral. All this line can usefully say is whether Resect has a
 /// host-side device on the other end of that peripheral's endpoint.
-String _commsHookLabel(CommsAssignment assignment, CommsProtocolConfig config) {
+/// Reads the platform as well as the config, because a device is attached to
+/// a peripheral rather than to a bus, and the port it is reachable on lives on
+/// that peripheral's endpoint. Names the peripheral for the same reason — on a
+/// board with two UARTs, "a uart device" is not an answer.
+String _commsHookLabel(
+  CommsAssignment assignment,
+  PlatformSpec platform,
+  Map<String, CommsDeviceConfig> configs,
+) {
   final proto = assignment.protocol.name;
-  return config.attached
-      ? 'driver runs · $proto device on tcp:${config.port}'
-      : 'driver runs · no $proto device attached';
+  for (final p in platform.peripherals) {
+    if (protocolOfType(p.type) != assignment.protocol) continue;
+    if (!(configs[p.name]?.attached ?? false)) continue;
+    if (p.endpoint case final SocketBridgeEndpoint endpoint) {
+      return 'driver runs · device on ${p.name} tcp:${endpoint.port}';
+    }
+  }
+  return 'driver runs · no $proto device attached';
 }
 
 /// Static read-only slot used in place of the FORCE OVERRIDE / PREFERRED
@@ -555,41 +571,43 @@ class _ReadOnlyHookSlot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _MutedLabel(label),
-          const SizedBox(height: 6),
-          Tooltip(
-            message: tooltip,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: AppTheme.bgCanvas,
-                border: Border.all(color: AppTheme.border),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.lock_outline,
-                      size: 13, color: AppTheme.textDisabled),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      value,
-                      style: TextStyle(
-                        color: AppTheme.textPrimary,
-                        fontSize: 12,
-                        fontStyle:
-                            italic ? FontStyle.italic : FontStyle.normal,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      _MutedLabel(label),
+      const SizedBox(height: 6),
+      Tooltip(
+        message: tooltip,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: AppTheme.bgCanvas,
+            border: Border.all(color: AppTheme.border),
           ),
-        ],
-      );
+          child: Row(
+            children: [
+              const Icon(
+                Icons.lock_outline,
+                size: 13,
+                color: AppTheme.textDisabled,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  value,
+                  style: TextStyle(
+                    color: AppTheme.textPrimary,
+                    fontSize: 12,
+                    fontStyle: italic ? FontStyle.italic : FontStyle.normal,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ],
+  );
 }
 
 void _persistEmulator(
@@ -603,8 +621,7 @@ void _persistEmulator(
   ref.read(currentEmulatorProvider.notifier).state = emulator.copyWith(
     hookOverrides: hookOverrides ?? emulator.hookOverrides,
     hookPreferences: hookPreferences ?? emulator.hookPreferences,
-    hookOverrideScopes:
-        hookOverrideScopes ?? emulator.hookOverrideScopes,
+    hookOverrideScopes: hookOverrideScopes ?? emulator.hookOverrideScopes,
     modifiedAt: DateTime.now(),
   );
   ref.read(emulatorDirtyProvider.notifier).state = true;
@@ -769,17 +786,19 @@ class _HookDropdown extends ConsumerWidget {
                       ),
                     ),
                   ),
-                  ...uniqueHooks.map((artifact) => DropdownMenuItem<int?>(
-                        value: artifact.id,
-                        child: Text(
-                          _hookLabel(artifact.artifactData),
-                          style: const TextStyle(
-                            color: AppTheme.textPrimary,
-                            fontSize: 12,
-                          ),
-                          overflow: TextOverflow.ellipsis,
+                  ...uniqueHooks.map(
+                    (artifact) => DropdownMenuItem<int?>(
+                      value: artifact.id,
+                      child: Text(
+                        _hookLabel(artifact.artifactData),
+                        style: const TextStyle(
+                          color: AppTheme.textPrimary,
+                          fontSize: 12,
                         ),
-                      )),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
                 ],
                 // null onChanged disables DropdownButton.
                 onChanged: isLocked ? null : onChanged,
@@ -801,20 +820,23 @@ class _HookDropdown extends ConsumerWidget {
     // the literal numeric parameter from the call site so the dropdown
     // distinguishes value=0 vs value=1 etc. Order matters: increment first
     // (its body also defines setVariable/getVariable), then write, then read.
-    final incMatch =
-        RegExp(r"incrementVariable\('value',\s*(-?\d+)").firstMatch(trimmed);
+    final incMatch = RegExp(
+      r"incrementVariable\('value',\s*(-?\d+)",
+    ).firstMatch(trimmed);
     if (incMatch != null) {
       return 'Stateful increment (from ${incMatch.group(1)})';
     }
 
-    final setMatch =
-        RegExp(r"setVariable\('value',\s*(-?\d+)\)").firstMatch(trimmed);
+    final setMatch = RegExp(
+      r"setVariable\('value',\s*(-?\d+)\)",
+    ).firstMatch(trimmed);
     if (setMatch != null) {
       return 'Stateful write (value ${setMatch.group(1)})';
     }
 
-    final getMatch =
-        RegExp(r"getVariable\('value',\s*(-?\d+)\)").firstMatch(trimmed);
+    final getMatch = RegExp(
+      r"getVariable\('value',\s*(-?\d+)\)",
+    ).firstMatch(trimmed);
     if (getMatch != null) {
       return 'Stateful read (default ${getMatch.group(1)})';
     }
@@ -825,8 +847,9 @@ class _HookDropdown extends ConsumerWidget {
     // two rows that do the same thing.
     if (trimmed.contains('Create(0,')) return 'Return 0';
     if (trimmed.contains('Create(1,')) return 'Return 1';
-    final returnMatch = RegExp(r'setReturnValue\(cpu,\s*(-?\d+)\)')
-        .firstMatch(trimmed);
+    final returnMatch = RegExp(
+      r'setReturnValue\(cpu,\s*(-?\d+)\)',
+    ).firstMatch(trimmed);
     if (returnMatch != null) {
       return 'Return ${returnMatch.group(1)}';
     }

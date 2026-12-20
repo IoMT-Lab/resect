@@ -6,37 +6,40 @@ import '../../data/models/comms_assignment.dart';
 /// byte stream there is no read to fill. See `device_handler.dart`.
 enum CommsDeviceHandlerKind { silent, echo, scripted }
 
-/// Per-protocol endpoint configuration.
+/// What host-side device sits on the far end of ONE peripheral's endpoint.
 ///
-/// ## One definition, not three
+/// ## Keyed by peripheral, not by protocol
 ///
-/// This used to disagree with itself in three places: `defaultCommsConfigs`
-/// built configs with `virtualized: true`, the UI's
-/// `commsProtocolConfigProvider` built them with `virtualized: false`, and
-/// this constructor defaulted every protocol to port 1234 regardless. Which
-/// one a run got depended on which surface started it. [defaultPort] and
-/// [defaultsFor] below are now the only source, and the constructor requires
-/// a port so it cannot quietly invent one.
-class CommsProtocolConfig {
-  const CommsProtocolConfig({
-    required this.port,
+/// This used to be one config per bus, so a board with `uart0` and `uart1`
+/// got a single Attach decision and a single handler for both — you could
+/// not echo one and leave the other alone. The link service underneath was
+/// converted to per-peripheral long ago; its own comment says the unit of
+/// attachment is a peripheral instance, and the config was left behind.
+/// This is the config catching up.
+///
+/// ## The port is not here
+///
+/// A peripheral's port lives on its endpoint in the platform, and that is
+/// the only copy. Holding a second one here is what made the port box a
+/// display of a number nothing used: the box said 1300 while the socket
+/// stayed on 1236. Changing a port is an edit to the platform.
+class CommsDeviceConfig {
+  const CommsDeviceConfig({
     this.handler = CommsDeviceHandlerKind.silent,
     this.attached = false,
     this.replies = const {},
   });
 
-  /// TCP port of the peripheral's socket endpoint — the one Renode opens with
-  /// `CreateServerSocketTerminal`, which Resect connects *to*. The old field
-  /// of the same name was a UDP port Resect listened on.
-  final int port;
-
   final CommsDeviceHandlerKind handler;
 
-  /// Whether Resect attaches a host-side device to this bus.
+  /// Whether Resect attaches a host-side device to this peripheral.
   ///
   /// Named for what it does. The old `virtualized` meant "replace the
   /// firmware's driver with a forwarding hook", which is no longer a thing
   /// that happens.
+  ///
+  /// It says what was *asked for*. Whether a device is really on the far end
+  /// is a different question, answered by the live link.
   final bool attached;
 
   /// What a [CommsDeviceHandlerKind.scripted] device answers: the trimmed
@@ -48,34 +51,27 @@ class CommsProtocolConfig {
   /// the port and the handler choice do.
   final Map<String, String> replies;
 
-  CommsProtocolConfig copyWith({
-    int? port,
+  CommsDeviceConfig copyWith({
     CommsDeviceHandlerKind? handler,
     bool? attached,
     Map<String, String>? replies,
-  }) =>
-      CommsProtocolConfig(
-        port: port ?? this.port,
-        handler: handler ?? this.handler,
-        attached: attached ?? this.attached,
-        replies: replies ?? this.replies,
-      );
+  }) => CommsDeviceConfig(
+    handler: handler ?? this.handler,
+    attached: attached ?? this.attached,
+    replies: replies ?? this.replies,
+  );
 
   Map<String, dynamic> toJson() => {
-        'port': port,
-        'handler': handler.name,
-        'attached': attached,
-        if (replies.isNotEmpty) 'replies': replies,
-      };
+    'handler': handler.name,
+    'attached': attached,
+    if (replies.isNotEmpty) 'replies': replies,
+  };
 
   /// Tolerant on every field: this is session configuration, and a value a
   /// newer build wrote should not stop an older one opening the project.
-  factory CommsProtocolConfig.fromJson(
-    Map<String, dynamic> json, {
-    int fallbackPort = 1234,
-  }) =>
-      CommsProtocolConfig(
-        port: (json['port'] as num?)?.toInt() ?? fallbackPort,
+  /// A legacy `port` key is read and discarded — the platform holds it now.
+  factory CommsDeviceConfig.fromJson(Map<String, dynamic> json) =>
+      CommsDeviceConfig(
         handler: CommsDeviceHandlerKind.values.firstWhere(
           (h) => h.name == json['handler'],
           orElse: () => CommsDeviceHandlerKind.silent,
@@ -83,8 +79,8 @@ class CommsProtocolConfig {
         attached: json['attached'] as bool? ?? false,
         replies: switch (json['replies']) {
           final Map<dynamic, dynamic> m => {
-              for (final e in m.entries) '${e.key}': '${e.value}',
-            },
+            for (final e in m.entries) '${e.key}': '${e.value}',
+          },
           _ => const {},
         },
       );
@@ -92,22 +88,21 @@ class CommsProtocolConfig {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      (other is CommsProtocolConfig &&
-          other.port == port &&
+      (other is CommsDeviceConfig &&
           other.handler == handler &&
           other.attached == attached &&
           _sameReplies(other.replies, replies));
 
   @override
-  int get hashCode => Object.hash(port, handler, attached, _repliesHash(replies));
+  int get hashCode => Object.hash(handler, attached, _repliesHash(replies));
 
   @override
   String toString() =>
-      'CommsProtocolConfig(port: $port, handler: ${handler.name}, '
+      'CommsDeviceConfig(handler: ${handler.name}, '
       'attached: $attached, replies: ${replies.length})';
 }
 
-/// Maps are compared by identity, so [CommsProtocolConfig] needs these to keep
+/// Maps are compared by identity, so [CommsDeviceConfig] needs these to keep
 /// `==` structural. Riverpod suppresses a rebuild when the new state equals the
 /// old one, so an identity comparison here would make an edited reply table
 /// look like a change every time and an unchanged one look edited after a
@@ -136,56 +131,50 @@ int _repliesHash(Map<String, String> replies) {
 
 /// The one table of default ports.
 int defaultPort(CommsClass protocol) => switch (protocol) {
-      CommsClass.i2c => 1234,
-      CommsClass.spi => 1235,
-      CommsClass.uart => 1236,
-      CommsClass.unclassified => 0,
-    };
+  CommsClass.i2c => 1234,
+  CommsClass.spi => 1235,
+  CommsClass.uart => 1236,
+  CommsClass.unclassified => 0,
+};
 
-/// Defaults for [classes]. Nothing is attached by default: connecting a
-/// host-side device is a change in what the firmware sees, and must be asked
-/// for rather than assumed.
-Map<CommsClass, CommsProtocolConfig> defaultsFor(Set<CommsClass> classes) => {
-      for (final c in classes)
-        if (c != CommsClass.unclassified)
-          c: CommsProtocolConfig(port: defaultPort(c)),
-    };
+/// Nothing is attached by default: connecting a host-side device changes what
+/// the firmware sees, and must be asked for rather than assumed.
+const defaultDeviceConfig = CommsDeviceConfig();
 
-/// Merges user-set configs over the defaults **per protocol**.
+Map<String, dynamic> commsDevicesToJson(
+  Map<String, CommsDeviceConfig> devices,
+) => {for (final e in devices.entries) e.key: e.value.toJson()};
+
+Map<String, CommsDeviceConfig> commsDevicesFromJson(
+  Map<String, dynamic> json,
+) => {
+  for (final e in json.entries)
+    e.key: CommsDeviceConfig.fromJson((e.value as Map).cast<String, dynamic>()),
+};
+
+/// Read a pre-rekey project's per-protocol configs onto its peripherals.
 ///
-/// The UI used to decide this wholesale: if any one protocol was switched on,
-/// the whole tab's configs won, and otherwise the defaults did — so switching
-/// on UART silently replaced the I2C port too, and switching nothing on
-/// discarded a port the user had typed. Resolution is per protocol now.
-Map<CommsClass, CommsProtocolConfig> resolveCommsConfigs({
-  required Set<CommsClass> classes,
-  Map<CommsClass, CommsProtocolConfig> overrides = const {},
+/// Each peripheral inherits the config its protocol carried, which is what
+/// the old shape meant in every case it could express. The legacy `port` is
+/// dropped: peripherals already hold their own, and a port typed for a
+/// peripheral that was never created has nothing to apply to.
+Map<String, CommsDeviceConfig> migrateProtocolConfigs({
+  required Map<String, dynamic> legacy,
+  required Iterable<({String name, CommsClass? protocol})> peripherals,
 }) {
-  final out = defaultsFor(classes);
-  for (final e in overrides.entries) {
-    if (e.key == CommsClass.unclassified) continue;
-    out[e.key] = e.value;
-  }
-  return out;
-}
-
-Map<String, dynamic> commsConfigsToJson(
-        Map<CommsClass, CommsProtocolConfig> configs) =>
-    {for (final e in configs.entries) e.key.name: e.value.toJson()};
-
-Map<CommsClass, CommsProtocolConfig> commsConfigsFromJson(
-    Map<String, dynamic> json) {
-  final out = <CommsClass, CommsProtocolConfig>{};
-  for (final e in json.entries) {
+  final byProtocol = <CommsClass, CommsDeviceConfig>{};
+  for (final e in legacy.entries) {
     final cls = CommsClass.values.firstWhere(
       (c) => c.name == e.key,
       orElse: () => CommsClass.unclassified,
     );
     if (cls == CommsClass.unclassified) continue;
-    out[cls] = CommsProtocolConfig.fromJson(
+    byProtocol[cls] = CommsDeviceConfig.fromJson(
       (e.value as Map).cast<String, dynamic>(),
-      fallbackPort: defaultPort(cls),
     );
   }
-  return out;
+  return {
+    for (final p in peripherals)
+      if (byProtocol[p.protocol] case final config?) p.name: config,
+  };
 }

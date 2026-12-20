@@ -13,6 +13,15 @@ enum SynthesisTerminationReason {
   /// A real symbol exhausted all its candidate hooks.
   symbolExhausted,
 
+  /// A comms mapping's hook faulted; the run bailed.
+  ///
+  /// Distinct from [forcedOverrideFailed] because the user set no override:
+  /// they chose to forward a bus, and the hook that carries its payload is
+  /// the thing that broke. Bailing is deliberate — the alternative is to swap
+  /// the mapping for an ordinary candidate, which would make the bus carry
+  /// nothing while the run went on to report a clean finish.
+  commsMappingFailed,
+
   /// A forced override for a real symbol failed; the run bailed.
   forcedOverrideFailed,
 
@@ -192,28 +201,27 @@ class SynthesisManifest {
   static int get currentVersion => _currentManifestVersion;
 
   Map<String, dynamic> toJson() => {
-        'manifest_version': manifestVersion,
-        'elf_hash': elfHash,
-        'elf_file_name': elfFileName,
-        'synthesizer_run_id': synthesizerRunId,
-        'result': result.toJson(),
-        'decisions': decisions.map((d) => d.toJson()).toList(),
-        if (failedSymbol != null) 'failed_symbol': failedSymbol,
-        if (lastPauseSymbol != null) 'last_pause_symbol': lastPauseSymbol,
-        if (terminationReason != null)
-          'termination_reason': terminationReason!.name,
-        if (finalExecutionSymbol != null)
-          'final_execution_symbol': finalExecutionSymbol,
-        if (recentExecutionTrace != null)
-          'recent_execution_trace': recentExecutionTrace,
-        if (metrics != null) 'metrics': metrics!.toJson(),
-        if (executedSymbols != null) 'executed_symbols': executedSymbols,
-        if (timing != null)
-          'timing': timing!.map((t) => t.toJson()).toList(),
-        if (stops != null) 'stops': stops!.map((s) => s.toJson()).toList(),
-        if (phaseTimings != null) 'phase_timings': phaseTimings!.toJson(),
-        if (census != null) 'census': census!.toJson(),
-      };
+    'manifest_version': manifestVersion,
+    'elf_hash': elfHash,
+    'elf_file_name': elfFileName,
+    'synthesizer_run_id': synthesizerRunId,
+    'result': result.toJson(),
+    'decisions': decisions.map((d) => d.toJson()).toList(),
+    if (failedSymbol != null) 'failed_symbol': failedSymbol,
+    if (lastPauseSymbol != null) 'last_pause_symbol': lastPauseSymbol,
+    if (terminationReason != null)
+      'termination_reason': terminationReason!.name,
+    if (finalExecutionSymbol != null)
+      'final_execution_symbol': finalExecutionSymbol,
+    if (recentExecutionTrace != null)
+      'recent_execution_trace': recentExecutionTrace,
+    if (metrics != null) 'metrics': metrics!.toJson(),
+    if (executedSymbols != null) 'executed_symbols': executedSymbols,
+    if (timing != null) 'timing': timing!.map((t) => t.toJson()).toList(),
+    if (stops != null) 'stops': stops!.map((s) => s.toJson()).toList(),
+    if (phaseTimings != null) 'phase_timings': phaseTimings!.toJson(),
+    if (census != null) 'census': census!.toJson(),
+  };
 
   factory SynthesisManifest.fromJson(Map<String, dynamic> json) {
     final version = json['manifest_version'] as int;
@@ -228,16 +236,17 @@ class SynthesisManifest {
       elfHash: json['elf_hash'] as String,
       elfFileName: json['elf_file_name'] as String,
       synthesizerRunId: json['synthesizer_run_id'] as String,
-      result:
-          ManifestRunResult.fromJson(json['result'] as Map<String, dynamic>),
+      result: ManifestRunResult.fromJson(
+        json['result'] as Map<String, dynamic>,
+      ),
       decisions: (json['decisions'] as List<dynamic>)
-          .map((e) =>
-              ManifestDecision.fromJson(e as Map<String, dynamic>))
+          .map((e) => ManifestDecision.fromJson(e as Map<String, dynamic>))
           .toList(),
       failedSymbol: json['failed_symbol'] as String?,
       lastPauseSymbol: json['last_pause_symbol'] as String?,
-      terminationReason:
-          terminationReasonFromName(json['termination_reason'] as String?),
+      terminationReason: terminationReasonFromName(
+        json['termination_reason'] as String?,
+      ),
       finalExecutionSymbol: json['final_execution_symbol'] as String?,
       recentExecutionTrace: (json['recent_execution_trace'] as List<dynamic>?)
           ?.map((e) => e as String)
@@ -257,7 +266,8 @@ class SynthesisManifest {
       phaseTimings: json['phase_timings'] == null
           ? null
           : PhaseTimings.fromJson(
-              json['phase_timings'] as Map<String, dynamic>),
+              json['phase_timings'] as Map<String, dynamic>,
+            ),
       census: json['census'] == null
           ? null
           : ArtifactCensus.fromJson(json['census'] as Map<String, dynamic>),
@@ -276,26 +286,25 @@ class SynthesisManifest {
     List<StopTiming>? stops,
     PhaseTimings? phaseTimings,
     ArtifactCensus? census,
-  }) =>
-      SynthesisManifest(
-        manifestVersion: manifestVersion,
-        elfHash: elfHash,
-        elfFileName: elfFileName,
-        synthesizerRunId: synthesizerRunId,
-        result: result,
-        decisions: decisions,
-        failedSymbol: failedSymbol,
-        lastPauseSymbol: lastPauseSymbol,
-        terminationReason: terminationReason,
-        finalExecutionSymbol: finalExecutionSymbol,
-        recentExecutionTrace: recentExecutionTrace,
-        metrics: metrics,
-        executedSymbols: executedSymbols,
-        timing: timing ?? this.timing,
-        stops: stops ?? this.stops,
-        phaseTimings: phaseTimings ?? this.phaseTimings,
-        census: census ?? this.census,
-      );
+  }) => SynthesisManifest(
+    manifestVersion: manifestVersion,
+    elfHash: elfHash,
+    elfFileName: elfFileName,
+    synthesizerRunId: synthesizerRunId,
+    result: result,
+    decisions: decisions,
+    failedSymbol: failedSymbol,
+    lastPauseSymbol: lastPauseSymbol,
+    terminationReason: terminationReason,
+    finalExecutionSymbol: finalExecutionSymbol,
+    recentExecutionTrace: recentExecutionTrace,
+    metrics: metrics,
+    executedSymbols: executedSymbols,
+    timing: timing ?? this.timing,
+    stops: stops ?? this.stops,
+    phaseTimings: phaseTimings ?? this.phaseTimings,
+    census: census ?? this.census,
+  );
 
   /// Return a copy with the auto-tune round's telemetry folded in —
   /// the advisor / custom-hook-authoring wall times (onto
@@ -312,10 +321,10 @@ class SynthesisManifest {
     final folded = (advisorSeconds == null && roundHookGenSeconds == null)
         ? pt
         : (pt ?? const PhaseTimings(selectionSeconds: 0, generationSeconds: 0))
-            .withRoundTimings(
-            advisorSeconds: advisorSeconds,
-            roundHookGenSeconds: roundHookGenSeconds,
-          );
+              .withRoundTimings(
+                advisorSeconds: advisorSeconds,
+                roundHookGenSeconds: roundHookGenSeconds,
+              );
     return SynthesisManifest(
       manifestVersion: manifestVersion,
       elfHash: elfHash,
@@ -339,8 +348,7 @@ class SynthesisManifest {
 
   /// Format the manifest as pretty-printed JSON ready to write to
   /// disk. Uses a 2-space indent to keep diffs readable.
-  String toPrettyJson() =>
-      const JsonEncoder.withIndent('  ').convert(toJson());
+  String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
 }
 
 /// Top-level outcome embedded in the manifest. Distinct from the
@@ -359,10 +367,10 @@ class ManifestRunResult {
   final double durationSeconds;
 
   Map<String, dynamic> toJson() => {
-        'success': success,
-        'total_iterations': totalIterations,
-        'duration_seconds': durationSeconds,
-      };
+    'success': success,
+    'total_iterations': totalIterations,
+    'duration_seconds': durationSeconds,
+  };
 
   factory ManifestRunResult.fromJson(Map<String, dynamic> json) =>
       ManifestRunResult(
@@ -428,15 +436,15 @@ class ManifestMetrics {
   }
 
   Map<String, dynamic> toJson() => {
-        'overall_fidelity': overallFidelity,
-        if (coverageFidelity != null) 'coverage_fidelity': coverageFidelity,
-        if (subgraphFidelity != null) 'subgraph_fidelity': subgraphFidelity,
-        'intact_count': intactCount,
-        'degraded_count': degradedCount,
-        'hooked_count': hookedCount,
-        if (executedCount != null) 'executed_count': executedCount,
-        if (totalSymbols != null) 'total_symbols': totalSymbols,
-      };
+    'overall_fidelity': overallFidelity,
+    if (coverageFidelity != null) 'coverage_fidelity': coverageFidelity,
+    if (subgraphFidelity != null) 'subgraph_fidelity': subgraphFidelity,
+    'intact_count': intactCount,
+    'degraded_count': degradedCount,
+    'hooked_count': hookedCount,
+    if (executedCount != null) 'executed_count': executedCount,
+    if (totalSymbols != null) 'total_symbols': totalSymbols,
+  };
 
   factory ManifestMetrics.fromJson(Map<String, dynamic> json) =>
       ManifestMetrics(
@@ -464,15 +472,14 @@ class IterationTiming {
   final double wallClockSeconds;
 
   Map<String, dynamic> toJson() => {
-        'iteration_index': iterationIndex,
-        'wall_clock_seconds': wallClockSeconds,
-      };
+    'iteration_index': iterationIndex,
+    'wall_clock_seconds': wallClockSeconds,
+  };
 
   factory IterationTiming.fromJson(Map<String, dynamic> json) =>
       IterationTiming(
         iterationIndex: json['iteration_index'] as int,
-        wallClockSeconds:
-            (json['wall_clock_seconds'] as num).toDouble(),
+        wallClockSeconds: (json['wall_clock_seconds'] as num).toDouble(),
       );
 }
 
@@ -498,16 +505,16 @@ class StopTiming {
   final String? symbol;
 
   Map<String, dynamic> toJson() => {
-        'elapsed_seconds': elapsedSeconds,
-        'kind': kind,
-        if (symbol != null) 'symbol': symbol,
-      };
+    'elapsed_seconds': elapsedSeconds,
+    'kind': kind,
+    if (symbol != null) 'symbol': symbol,
+  };
 
   factory StopTiming.fromJson(Map<String, dynamic> json) => StopTiming(
-        elapsedSeconds: (json['elapsed_seconds'] as num).toDouble(),
-        kind: json['kind'] as String,
-        symbol: json['symbol'] as String?,
-      );
+    elapsedSeconds: (json['elapsed_seconds'] as num).toDouble(),
+    kind: json['kind'] as String,
+    symbol: json['symbol'] as String?,
+  );
 }
 
 /// Where a run's wall time went beyond raw emulation.
@@ -538,29 +545,27 @@ class PhaseTimings {
   PhaseTimings withRoundTimings({
     double? advisorSeconds,
     double? roundHookGenSeconds,
-  }) =>
-      PhaseTimings(
-        selectionSeconds: selectionSeconds,
-        generationSeconds: generationSeconds,
-        advisorSeconds: advisorSeconds ?? this.advisorSeconds,
-        roundHookGenSeconds: roundHookGenSeconds ?? this.roundHookGenSeconds,
-      );
+  }) => PhaseTimings(
+    selectionSeconds: selectionSeconds,
+    generationSeconds: generationSeconds,
+    advisorSeconds: advisorSeconds ?? this.advisorSeconds,
+    roundHookGenSeconds: roundHookGenSeconds ?? this.roundHookGenSeconds,
+  );
 
   Map<String, dynamic> toJson() => {
-        'selection_seconds': selectionSeconds,
-        'generation_seconds': generationSeconds,
-        if (advisorSeconds != null) 'advisor_seconds': advisorSeconds,
-        if (roundHookGenSeconds != null)
-          'round_hook_gen_seconds': roundHookGenSeconds,
-      };
+    'selection_seconds': selectionSeconds,
+    'generation_seconds': generationSeconds,
+    if (advisorSeconds != null) 'advisor_seconds': advisorSeconds,
+    if (roundHookGenSeconds != null)
+      'round_hook_gen_seconds': roundHookGenSeconds,
+  };
 
   factory PhaseTimings.fromJson(Map<String, dynamic> json) => PhaseTimings(
-        selectionSeconds: (json['selection_seconds'] as num).toDouble(),
-        generationSeconds: (json['generation_seconds'] as num).toDouble(),
-        advisorSeconds: (json['advisor_seconds'] as num?)?.toDouble(),
-        roundHookGenSeconds:
-            (json['round_hook_gen_seconds'] as num?)?.toDouble(),
-      );
+    selectionSeconds: (json['selection_seconds'] as num).toDouble(),
+    generationSeconds: (json['generation_seconds'] as num).toDouble(),
+    advisorSeconds: (json['advisor_seconds'] as num?)?.toDouble(),
+    roundHookGenSeconds: (json['round_hook_gen_seconds'] as num?)?.toDouble(),
+  );
 }
 
 /// Counts of the artifacts feeding a synthesis run — how much knowledge
@@ -609,8 +614,7 @@ class ArtifactCensus {
   int get chipCorpusChunksTotal =>
       chipCorpusChunksByKind.values.fold(0, (a, b) => a + b);
 
-  int get ragChunksTotal =>
-      ragChunksByKind.values.fold(0, (a, b) => a + b);
+  int get ragChunksTotal => ragChunksByKind.values.fold(0, (a, b) => a + b);
 
   int get total =>
       hookArtifacts +
@@ -623,37 +627,39 @@ class ArtifactCensus {
       decompilations;
 
   Map<String, dynamic> toJson() => {
-        'hook_artifacts': hookArtifacts,
-        'hook_bindings': hookBindings,
-        'forced_overrides': forcedOverrides,
-        'comms_assignments': commsAssignments,
-        'group_members': groupMembers,
-        'rag_chunks_by_kind': ragChunksByKind,
-        'signatures': signatures,
-        'decompilations': decompilations,
-        if (chip != null) 'chip': chip,
-        if (chipCorpusChunksByKind.isNotEmpty)
-          'chip_corpus_chunks_by_kind': chipCorpusChunksByKind,
-      };
+    'hook_artifacts': hookArtifacts,
+    'hook_bindings': hookBindings,
+    'forced_overrides': forcedOverrides,
+    'comms_assignments': commsAssignments,
+    'group_members': groupMembers,
+    'rag_chunks_by_kind': ragChunksByKind,
+    'signatures': signatures,
+    'decompilations': decompilations,
+    if (chip != null) 'chip': chip,
+    if (chipCorpusChunksByKind.isNotEmpty)
+      'chip_corpus_chunks_by_kind': chipCorpusChunksByKind,
+  };
 
-  factory ArtifactCensus.fromJson(Map<String, dynamic> json) =>
-      ArtifactCensus(
-        hookArtifacts: json['hook_artifacts'] as int? ?? 0,
-        hookBindings: json['hook_bindings'] as int? ?? 0,
-        forcedOverrides: json['forced_overrides'] as int? ?? 0,
-        commsAssignments: json['comms_assignments'] as int? ?? 0,
-        groupMembers: json['group_members'] as int? ?? 0,
-        ragChunksByKind: (json['rag_chunks_by_kind'] as Map<String, dynamic>?)
-                ?.map((k, v) => MapEntry(k, v as int)) ??
-            const {},
-        signatures: json['signatures'] as int? ?? 0,
-        decompilations: json['decompilations'] as int? ?? 0,
-        chip: json['chip'] as String?,
-        chipCorpusChunksByKind:
-            (json['chip_corpus_chunks_by_kind'] as Map<String, dynamic>?)
-                    ?.map((k, v) => MapEntry(k, v as int)) ??
-                const {},
-      );
+  factory ArtifactCensus.fromJson(Map<String, dynamic> json) => ArtifactCensus(
+    hookArtifacts: json['hook_artifacts'] as int? ?? 0,
+    hookBindings: json['hook_bindings'] as int? ?? 0,
+    forcedOverrides: json['forced_overrides'] as int? ?? 0,
+    commsAssignments: json['comms_assignments'] as int? ?? 0,
+    groupMembers: json['group_members'] as int? ?? 0,
+    ragChunksByKind:
+        (json['rag_chunks_by_kind'] as Map<String, dynamic>?)?.map(
+          (k, v) => MapEntry(k, v as int),
+        ) ??
+        const {},
+    signatures: json['signatures'] as int? ?? 0,
+    decompilations: json['decompilations'] as int? ?? 0,
+    chip: json['chip'] as String?,
+    chipCorpusChunksByKind:
+        (json['chip_corpus_chunks_by_kind'] as Map<String, dynamic>?)?.map(
+          (k, v) => MapEntry(k, v as int),
+        ) ??
+        const {},
+  );
 }
 
 /// One decision made by the synthesizer for one symbol during one run.
@@ -712,30 +718,29 @@ class ManifestDecision {
   final int? autoTuneRound;
 
   Map<String, dynamic> toJson() => {
-        'symbol': symbol,
-        'applied_hook': appliedHook.toJson(),
-        'decision_kind': decisionKind.jsonName,
-        'decision_source': decisionSource,
-        if (fidelityAtDecision != null)
-          'fidelity_at_decision': fidelityAtDecision,
-        if (iterationIndex != null) 'iteration_index': iterationIndex,
-        if (previousAttempts != null && previousAttempts!.isNotEmpty)
-          'previous_attempts':
-              previousAttempts!.map((p) => p.toJson()).toList(),
-        if (llmInvocation != null) 'llm_invocation': llmInvocation!.toJson(),
-        if (autoTuneRound != null) 'auto_tune_round': autoTuneRound,
-      };
+    'symbol': symbol,
+    'applied_hook': appliedHook.toJson(),
+    'decision_kind': decisionKind.jsonName,
+    'decision_source': decisionSource,
+    if (fidelityAtDecision != null) 'fidelity_at_decision': fidelityAtDecision,
+    if (iterationIndex != null) 'iteration_index': iterationIndex,
+    if (previousAttempts != null && previousAttempts!.isNotEmpty)
+      'previous_attempts': previousAttempts!.map((p) => p.toJson()).toList(),
+    if (llmInvocation != null) 'llm_invocation': llmInvocation!.toJson(),
+    if (autoTuneRound != null) 'auto_tune_round': autoTuneRound,
+  };
 
   factory ManifestDecision.fromJson(Map<String, dynamic> json) =>
       ManifestDecision(
         symbol: json['symbol'] as String,
         appliedHook: AppliedHook.fromJson(
-            json['applied_hook'] as Map<String, dynamic>),
+          json['applied_hook'] as Map<String, dynamic>,
+        ),
         decisionKind: ManifestDecisionKind.fromJson(
-            json['decision_kind'] as String),
+          json['decision_kind'] as String,
+        ),
         decisionSource: json['decision_source'] as String,
-        fidelityAtDecision:
-            (json['fidelity_at_decision'] as num?)?.toDouble(),
+        fidelityAtDecision: (json['fidelity_at_decision'] as num?)?.toDouble(),
         iterationIndex: json['iteration_index'] as int?,
         previousAttempts: (json['previous_attempts'] as List<dynamic>?)
             ?.map((e) => PreviousAttempt.fromJson(e as Map<String, dynamic>))
@@ -743,7 +748,8 @@ class ManifestDecision {
         llmInvocation: json['llm_invocation'] == null
             ? null
             : LlmInvocation.fromJson(
-                json['llm_invocation'] as Map<String, dynamic>),
+                json['llm_invocation'] as Map<String, dynamic>,
+              ),
         autoTuneRound: json['auto_tune_round'] as int?,
       );
 }
@@ -759,11 +765,7 @@ class ManifestDecision {
 /// used. The [bodyHash] is the content-addressed identifier that
 /// always works.
 class AppliedHook {
-  const AppliedHook({
-    required this.bodyHash,
-    this.artifactId,
-    this.scope,
-  });
+  const AppliedHook({required this.bodyHash, this.artifactId, this.scope});
 
   final int? artifactId;
   final String bodyHash;
@@ -777,26 +779,23 @@ class AppliedHook {
       sha256.convert(utf8.encode(body)).toString();
 
   Map<String, dynamic> toJson() => {
-        if (artifactId != null) 'artifact_id': artifactId,
-        'body_hash': bodyHash,
-        if (scope != null) 'scope': scope,
-      };
+    if (artifactId != null) 'artifact_id': artifactId,
+    'body_hash': bodyHash,
+    if (scope != null) 'scope': scope,
+  };
 
   factory AppliedHook.fromJson(Map<String, dynamic> json) => AppliedHook(
-        artifactId: json['artifact_id'] as int?,
-        bodyHash: json['body_hash'] as String,
-        scope: json['scope'] as String?,
-      );
+    artifactId: json['artifact_id'] as int?,
+    bodyHash: json['body_hash'] as String,
+    scope: json['scope'] as String?,
+  );
 }
 
 /// One artifact that was tried for a symbol and rejected before the
 /// applied hook stuck. Useful for "why did we end up with the no-op"
 /// post-mortems on iteration-fallback decisions.
 class PreviousAttempt {
-  const PreviousAttempt({
-    required this.artifactId,
-    required this.outcome,
-  });
+  const PreviousAttempt({required this.artifactId, required this.outcome});
 
   final int artifactId;
 
@@ -807,9 +806,9 @@ class PreviousAttempt {
   final String outcome;
 
   Map<String, dynamic> toJson() => {
-        'artifact_id': artifactId,
-        'outcome': outcome,
-      };
+    'artifact_id': artifactId,
+    'outcome': outcome,
+  };
 
   factory PreviousAttempt.fromJson(Map<String, dynamic> json) =>
       PreviousAttempt(
@@ -835,18 +834,18 @@ class LlmInvocation {
   final int? thinkingTokens;
 
   Map<String, dynamic> toJson() => {
-        'model': model,
-        if (promptTokens != null) 'prompt_tokens': promptTokens,
-        if (completionTokens != null) 'completion_tokens': completionTokens,
-        if (thinkingTokens != null) 'thinking_tokens': thinkingTokens,
-      };
+    'model': model,
+    if (promptTokens != null) 'prompt_tokens': promptTokens,
+    if (completionTokens != null) 'completion_tokens': completionTokens,
+    if (thinkingTokens != null) 'thinking_tokens': thinkingTokens,
+  };
 
   factory LlmInvocation.fromJson(Map<String, dynamic> json) => LlmInvocation(
-        model: json['model'] as String,
-        promptTokens: json['prompt_tokens'] as int?,
-        completionTokens: json['completion_tokens'] as int?,
-        thinkingTokens: json['thinking_tokens'] as int?,
-      );
+    model: json['model'] as String,
+    promptTokens: json['prompt_tokens'] as int?,
+    completionTokens: json['completion_tokens'] as int?,
+    thinkingTokens: json['thinking_tokens'] as int?,
+  );
 }
 
 /// How the synthesizer arrived at the applied hook for a symbol —

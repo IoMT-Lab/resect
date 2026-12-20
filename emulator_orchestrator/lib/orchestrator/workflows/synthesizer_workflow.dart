@@ -3,14 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:resect_signatures/resect_signatures.dart' show FunctionSignature;
+import 'package:resect_signatures/resect_signatures.dart'
+    show FunctionSignature;
 
 import '../../data/database/artifact_database.dart';
 import '../../data/models/hook_binding.dart';
 import '../../data/models/symbol_group.dart';
 import '../../data/models/synthesis_manifest.dart';
 import '../../data/models/synthesizer_result.dart';
-import '../../services/llm/llm_hook_generator.dart' show LlmHookGenerator, PlatformFacts;
+import '../../services/llm/llm_hook_generator.dart'
+    show LlmHookGenerator, PlatformFacts;
 import '../engine/emulation_controller.dart';
 import '../engine/paused_event.dart';
 import '../events/synthesizer_events.dart';
@@ -64,8 +66,7 @@ bool specializedCandidatesExhausted({
   required int nextIndex,
   required List<double> scoresDesc,
   required double minScore,
-}) =>
-    nextIndex >= scoresDesc.length || scoresDesc[nextIndex] < minScore;
+}) => nextIndex >= scoresDesc.length || scoresDesc[nextIndex] < minScore;
 
 class SynthesizerWorkflow {
   final EmulationController emulationController;
@@ -117,6 +118,7 @@ class SynthesizerWorkflow {
     required String elfPath,
     required String elfHash,
     required String baseImagePath,
+
     /// The project's derived platform description. When given it is uploaded
     /// in place of the bytes at [baseImagePath], which is only ever read.
     String? replContent,
@@ -211,11 +213,13 @@ class SynthesizerWorkflow {
     Duration? currentIterStart;
     void closeIteration(int iterIndex) {
       if (currentIterStart == null) return;
-      iterationTimings.add(IterationTiming(
-        iterationIndex: iterIndex,
-        wallClockSeconds:
-            (stopwatch.elapsed - currentIterStart!).inMilliseconds / 1000.0,
-      ));
+      iterationTimings.add(
+        IterationTiming(
+          iterationIndex: iterIndex,
+          wallClockSeconds:
+              (stopwatch.elapsed - currentIterStart!).inMilliseconds / 1000.0,
+        ),
+      );
       currentIterStart = null;
     }
 
@@ -223,11 +227,11 @@ class SynthesizerWorkflow {
     final generationWatch = Stopwatch();
 
     // Accumulated state across iterations
-    final hookMap = <String, String>{};        // symbol → hookName
-    final hookIndex = <String, int>{};          // symbol → current hook index
+    final hookMap = <String, String>{}; // symbol → hookName
+    final hookIndex = <String, int>{}; // symbol → current hook index
     final hookCache = <String, List<Artifact>>{}; // symbol → available hooks
-    final definedHooks = <String, String>{};    // hookName → hookCode
-    final hookScopes = <String, String?>{};     // hookName → optional Renode scope
+    final definedHooks = <String, String>{}; // hookName → hookCode
+    final hookScopes = <String, String?>{}; // hookName → optional Renode scope
     // Mutable copy so the LLM fallback can add bindings as it generates;
     // the caller's map (which lives in the project's Emulator) is not
     // mutated until the UI's autosave snapshots the provider state.
@@ -285,6 +289,7 @@ class SynthesizerWorkflow {
         );
       }
     }
+
     final runStart = DateTime.now();
     final runId = runStart.toIso8601String();
     final elfFileName = p.basename(elfPath);
@@ -300,10 +305,10 @@ class SynthesizerWorkflow {
     String? lastObservedPauseSymbol;
 
     Map<String, String> buildHookCodeMap() => {
-        for (final entry in hookMap.entries)
-          if (definedHooks.containsKey(entry.value))
-            entry.key: definedHooks[entry.value]!,
-      };
+      for (final entry in hookMap.entries)
+        if (definedHooks.containsKey(entry.value))
+          entry.key: definedHooks[entry.value]!,
+    };
 
     SynthesizerResult buildResult({
       required bool success,
@@ -367,33 +372,86 @@ class SynthesizerWorkflow {
         hookMap[entry.key] = hookName;
         overriddenSymbols.add(entry.key);
         recordAttempt(
-            entry.key,
-            ManifestAttempt(
-              code: artifact.artifactData,
-              kind: ManifestDecisionKind.forcedOverride,
-              source: 'user.hookOverrides',
-              artifactId: artifact.id,
-              scope: scope,
-            ));
-        print('[Synthesizer] Pre-seeded override for "${entry.key}" '
-            '(artifact #${entry.value}, scope ${scope ?? "—"})');
+          entry.key,
+          ManifestAttempt(
+            code: artifact.artifactData,
+            kind: ManifestDecisionKind.forcedOverride,
+            source: 'user.hookOverrides',
+            artifactId: artifact.id,
+            scope: scope,
+          ),
+        );
+        print(
+          '[Synthesizer] Pre-seeded override for "${entry.key}" '
+          '(artifact #${entry.value}, scope ${scope ?? "—"})',
+        );
       }
     }
 
+    // Pre-seed comms mappings — hooks that carry a driver function's payload
+    // to a generic device, authored in the Comms tab.
+    //
+    // These are not candidates and must not wait for a fault. The device they
+    // forward to has no registers and no bus address, so the firmware's driver
+    // cannot reach it; nothing about a comms function raises an unhandled
+    // access that would bring the iteration loop around to it. Either the hook
+    // is installed before the firmware starts, or the bus carries nothing for
+    // the whole run.
+    //
+    // A binding with a [HookBinding.targetInstance] is exactly such a mapping
+    // — that field is what distinguishes it from an ordinary binding, so no
+    // separate flag can disagree with it.
+    final commsSymbols = <String>{};
+    for (final entry in activeBindings.entries) {
+      final target = entry.value.targetInstance;
+      if (target == null || target.isEmpty) continue;
+      if (overriddenSymbols.contains(entry.key)) continue;
+      final artifact = await artifactDb.getArtifactById(entry.value.artifactId);
+      if (artifact == null) {
+        print(
+          '[Synthesizer] Comms mapping for "${entry.key}" points at '
+          'artifact #${entry.value.artifactId}, which is gone — skipped',
+        );
+        continue;
+      }
+      final hookName = '${entry.key}_comms';
+      definedHooks[hookName] = artifact.artifactData;
+      hookScopes[hookName] = entry.value.scope;
+      hookMap[entry.key] = hookName;
+      commsSymbols.add(entry.key);
+      recordAttempt(
+        entry.key,
+        ManifestAttempt(
+          code: artifact.artifactData,
+          kind: ManifestDecisionKind.comms,
+          source: 'comms:$target',
+          artifactId: artifact.id,
+          scope: entry.value.scope,
+          fidelity: entry.value.fidelity,
+        ),
+      );
+      print(
+        '[Synthesizer] Pre-seeded comms mapping for "${entry.key}" '
+        '→ $target (artifact #${artifact.id}, '
+        'scope ${entry.value.scope ?? "—"})',
+      );
+    }
 
     // Pre-seed previously resolved hooks (warm start). Overrides + comms take precedence.
     for (final entry in resolvedHooks.entries) {
-      if (!overriddenSymbols.contains(entry.key)) {
+      if (!overriddenSymbols.contains(entry.key) &&
+          !commsSymbols.contains(entry.key)) {
         final hookName = '${entry.key}_resolved';
         definedHooks[hookName] = entry.value;
         hookMap[entry.key] = hookName;
         recordAttempt(
-            entry.key,
-            ManifestAttempt(
-              code: entry.value,
-              kind: ManifestDecisionKind.warmStart,
-              source: 'warm_start',
-            ));
+          entry.key,
+          ManifestAttempt(
+            code: entry.value,
+            kind: ManifestDecisionKind.warmStart,
+            source: 'warm_start',
+          ),
+        );
         print('[Synthesizer] Pre-seeded resolved hook for "${entry.key}"');
       }
     }
@@ -405,11 +463,13 @@ class SynthesizerWorkflow {
       symbolGroups: symbolGroups,
       groupOverrides: groupOverrides,
       appliedScopes: appliedGroupScopes,
-      overriddenSymbols: overriddenSymbols,
+      overriddenSymbols: {...overriddenSymbols, ...commsSymbols},
     )) {
       installGroupPlan(plan);
-      print('[Synthesizer] Pre-seeded forced object group "${plan.scope}" '
-          '(${plan.members.length} member hook(s))');
+      print(
+        '[Synthesizer] Pre-seeded forced object group "${plan.scope}" '
+        '(${plan.members.length} member hook(s))',
+      );
     }
 
     try {
@@ -418,24 +478,34 @@ class SynthesizerWorkflow {
         iteration++;
         currentIterStart = stopwatch.elapsed;
 
-        _emit(SynthesizerIterationStarted(
-          iteration: iteration,
-          currentHookMap: Map.unmodifiable(hookMap),
-        ));
+        _emit(
+          SynthesizerIterationStarted(
+            iteration: iteration,
+            currentHookMap: Map.unmodifiable(hookMap),
+          ),
+        );
 
-        print('[Synthesizer] Iteration $iteration — ${hookMap.length} hooks applied');
+        print(
+          '[Synthesizer] Iteration $iteration — ${hookMap.length} hooks applied',
+        );
 
         // Reset state and reload firmware for a clean CPU state on every
         // iteration (including the first) — emulationWorkflow.start() may
         // have already paused execution mid-firmware.
         await _renodeOp('reset', emulationController.reset);
         await Future.delayed(const Duration(milliseconds: 500));
-        await _loadFirmwareWithRetry(baseImagePath, elfPath,
-            replContent: replContent, endpointCommands: endpointCommands);
+        await _loadFirmwareWithRetry(
+          baseImagePath,
+          elfPath,
+          replContent: replContent,
+          endpointCommands: endpointCommands,
+        );
 
         if (memoryMapPath != null && memoryMapPath.isNotEmpty) {
-          await _renodeOp('loadMemoryMap',
-              () => emulationController.loadMemoryMap(memoryMapPath));
+          await _renodeOp(
+            'loadMemoryMap',
+            () => emulationController.loadMemoryMap(memoryMapPath),
+          );
         }
 
         // (Re)define all hook code (including pre-seeded overrides on iter 1)
@@ -452,7 +522,9 @@ class SynthesizerWorkflow {
 
         if (hookMap.isNotEmpty) {
           await _renodeOp(
-              'mapHooks', () => emulationController.mapHooks(hookMap));
+            'mapHooks',
+            () => emulationController.mapHooks(hookMap),
+          );
         }
 
         final pauseEvent = await _startAndWaitForPause(
@@ -465,46 +537,48 @@ class SynthesizerWorkflow {
 
         if (pauseEvent == null) {
           // Firmware ran cleanly — success.
-          stops.add(StopTiming(
-            elapsedSeconds: stopwatch.elapsed.inMilliseconds / 1000.0,
-            kind: 'clean_exit',
-          ));
+          stops.add(
+            StopTiming(
+              elapsedSeconds: stopwatch.elapsed.inMilliseconds / 1000.0,
+              kind: 'clean_exit',
+            ),
+          );
           stopwatch.stop();
           final result = buildResult(
             success: true,
             reason: SynthesisTerminationReason.cleanRun,
           );
-          _emit(SynthesizerCompleted(
-            iteration: iteration,
-            result: result,
-          ));
+          _emit(SynthesizerCompleted(iteration: iteration, result: result));
           return result;
         }
 
         if (pauseEvent.unhandledAccess != true || pauseEvent.symbol == null) {
-          print('[Synthesizer] Non-unhandled pause at ${pauseEvent.symbol}, '
-              'waiting for resume...');
-          stops.add(StopTiming(
-            elapsedSeconds: stopwatch.elapsed.inMilliseconds / 1000.0,
-            kind: 'pause',
-            symbol: pauseEvent.symbol,
-          ));
+          print(
+            '[Synthesizer] Non-unhandled pause at ${pauseEvent.symbol}, '
+            'waiting for resume...',
+          );
+          stops.add(
+            StopTiming(
+              elapsedSeconds: stopwatch.elapsed.inMilliseconds / 1000.0,
+              kind: 'pause',
+              symbol: pauseEvent.symbol,
+            ),
+          );
           if (!await _waitForResumeOrReset()) {
             // Nobody resumed it. Ending the run is the honest outcome: the
             // loop has nothing to hook — this pause named no unhandled
             // access — and continuing would spin on the same halt.
-            print('[Synthesizer] Nothing resumed the firmware; ending the '
-                'run at ${pauseEvent.symbol}.');
+            print(
+              '[Synthesizer] Nothing resumed the firmware; ending the '
+              'run at ${pauseEvent.symbol}.',
+            );
             final result = buildResult(
               success: false,
               reason: _cancelRequested
                   ? SynthesisTerminationReason.cancelled
                   : SynthesisTerminationReason.pausedNotResumed,
             );
-            _emit(SynthesizerCompleted(
-              iteration: iteration,
-              result: result,
-            ));
+            _emit(SynthesizerCompleted(iteration: iteration, result: result));
             return result;
           }
           continue;
@@ -512,30 +586,49 @@ class SynthesizerWorkflow {
 
         final symbol = pauseEvent.symbol!;
         lastObservedPauseSymbol = symbol;
-        stops.add(StopTiming(
-          elapsedSeconds: stopwatch.elapsed.inMilliseconds / 1000.0,
-          kind: 'unhandled_access',
-          symbol: symbol,
-        ));
+        stops.add(
+          StopTiming(
+            elapsedSeconds: stopwatch.elapsed.inMilliseconds / 1000.0,
+            kind: 'unhandled_access',
+            symbol: symbol,
+          ),
+        );
         print('[Synthesizer] Unhandled access at symbol: $symbol');
+
+        // A comms mapping that faulted: bail out rather than reach for an
+        // ordinary candidate. Every alternative is a substitute hook, and a
+        // substitute on a forwarded bus is a wire that carries nothing — the
+        // run would go on and report a clean finish with the bus dead.
+        if (commsSymbols.contains(symbol)) {
+          print('[Synthesizer] Comms mapping for "$symbol" faulted');
+          stopwatch.stop();
+          _emit(
+            SynthesizerSymbolExhausted(iteration: iteration, symbol: symbol),
+          );
+          final result = buildResult(
+            success: false,
+            failedSymbol: symbol,
+            reason: SynthesisTerminationReason.commsMappingFailed,
+          );
+          _emit(SynthesizerCompleted(iteration: iteration, result: result));
+          return result;
+        }
 
         // Forced override that failed: bail out, don't try alternatives.
         if (overriddenSymbols.contains(symbol)) {
-          print('[Synthesizer] Symbol "$symbol" has a forced override that failed');
+          print(
+            '[Synthesizer] Symbol "$symbol" has a forced override that failed',
+          );
           stopwatch.stop();
-          _emit(SynthesizerSymbolExhausted(
-            iteration: iteration,
-            symbol: symbol,
-          ));
+          _emit(
+            SynthesizerSymbolExhausted(iteration: iteration, symbol: symbol),
+          );
           final result = buildResult(
             success: false,
             failedSymbol: symbol,
             reason: SynthesisTerminationReason.forcedOverrideFailed,
           );
-          _emit(SynthesizerCompleted(
-            iteration: iteration,
-            result: result,
-          ));
+          _emit(SynthesizerCompleted(iteration: iteration, result: result));
           return result;
         }
 
@@ -552,15 +645,17 @@ class SynthesizerWorkflow {
           faultSymbol: symbol,
           groupOf: groupOf,
           appliedScopes: appliedGroupScopes,
-          overriddenSymbols: overriddenSymbols,
+          overriddenSymbols: {...overriddenSymbols, ...commsSymbols},
           suppressedScopes: suppressedGroupScopes,
         );
         selectionWatch.stop();
         if (groupPlan != null) {
           installGroupPlan(groupPlan);
-          print('[Synthesizer] Object group "${groupPlan.scope}" — '
-              'force-applied ${groupPlan.members.length} member hook(s) '
-              'after "$symbol" faulted');
+          print(
+            '[Synthesizer] Object group "${groupPlan.scope}" — '
+            'force-applied ${groupPlan.members.length} member hook(s) '
+            'after "$symbol" faulted',
+          );
           continue;
         }
 
@@ -592,7 +687,8 @@ class SynthesizerWorkflow {
           // intrinsic floor when present. Without a binding, the intrinsic
           // floor drives ordering — generic `return 0` (0.0) sinks below
           // anything user-authored or specialized.
-          hooks = [...hooks]..sort((a, b) {
+          hooks = [...hooks]
+            ..sort((a, b) {
               final byScore = scoreFor(b).compareTo(scoreFor(a));
               if (byScore != 0) return byScore;
               final byOrigin = a.origin.compareTo(b.origin);
@@ -610,33 +706,33 @@ class SynthesizerWorkflow {
               hooks = [preferred, ...hooks];
             }
           }
-          print('[Synthesizer] Lookup hooks for "$symbol" (elfHash=${elfHash.substring(0, 8)}...): '
-              'found ${hooks.length}${preferredId != null ? ' (preferred: $preferredId)' : ''}'
-              '${binding != null ? ' (binding: artifact ${binding.artifactId} @ '
-                  'fidelity ${binding.fidelity.toStringAsFixed(2)} '
-                  'from ${binding.provenance})' : ''}');
+          print(
+            '[Synthesizer] Lookup hooks for "$symbol" (elfHash=${elfHash.substring(0, 8)}...): '
+            'found ${hooks.length}${preferredId != null ? ' (preferred: $preferredId)' : ''}'
+            '${binding != null ? ' (binding: artifact ${binding.artifactId} @ '
+                      'fidelity ${binding.fidelity.toStringAsFixed(2)} '
+                      'from ${binding.provenance})' : ''}',
+          );
           hookCache[symbol] = hooks;
         }
         final hooks = hookCache[symbol]!;
         selectionWatch.stop();
 
         if (hooks.isEmpty) {
-          print('[Synthesizer] ERROR: No hooks found for "$symbol" — '
-              'artifact DB registration may have failed');
+          print(
+            '[Synthesizer] ERROR: No hooks found for "$symbol" — '
+            'artifact DB registration may have failed',
+          );
           stopwatch.stop();
-          _emit(SynthesizerSymbolExhausted(
-            iteration: iteration,
-            symbol: symbol,
-          ));
+          _emit(
+            SynthesizerSymbolExhausted(iteration: iteration, symbol: symbol),
+          );
           final result = buildResult(
             success: false,
             failedSymbol: symbol,
             reason: SynthesisTerminationReason.symbolExhausted,
           );
-          _emit(SynthesizerCompleted(
-            iteration: iteration,
-            result: result,
-          ));
+          _emit(SynthesizerCompleted(iteration: iteration, result: result));
           return result;
         }
 
@@ -689,19 +785,15 @@ class SynthesizerWorkflow {
 
         if (atExhaustion) {
           stopwatch.stop();
-          _emit(SynthesizerSymbolExhausted(
-            iteration: iteration,
-            symbol: symbol,
-          ));
+          _emit(
+            SynthesizerSymbolExhausted(iteration: iteration, symbol: symbol),
+          );
           final result = buildResult(
             success: false,
             failedSymbol: symbol,
             reason: SynthesisTerminationReason.symbolExhausted,
           );
-          _emit(SynthesizerCompleted(
-            iteration: iteration,
-            result: result,
-          ));
+          _emit(SynthesizerCompleted(iteration: iteration, result: result));
           return result;
         }
 
@@ -757,28 +849,33 @@ class SynthesizerWorkflow {
           llmInvocation = null;
         }
         recordAttempt(
-            symbol,
-            ManifestAttempt(
-              code: hookCode,
-              kind: attemptKind,
-              source: attemptSource,
-              artifactId: hookArtifact.id,
-              scope: bindingMatches ? binding.scope : null,
-              fidelity: bindingMatches ? binding.fidelity : null,
-              iterationIndex: currentIndex,
-              llmInvocation: llmInvocation,
-            ));
+          symbol,
+          ManifestAttempt(
+            code: hookCode,
+            kind: attemptKind,
+            source: attemptSource,
+            artifactId: hookArtifact.id,
+            scope: bindingMatches ? binding.scope : null,
+            fidelity: bindingMatches ? binding.fidelity : null,
+            iterationIndex: currentIndex,
+            llmInvocation: llmInvocation,
+          ),
+        );
 
-        _emit(SynthesizerHookApplied(
-          iteration: iteration,
-          symbol: symbol,
-          hookName: hookName,
-          hookIndex: currentIndex,
-          totalHooksForSymbol: hooks.length,
-        ));
+        _emit(
+          SynthesizerHookApplied(
+            iteration: iteration,
+            symbol: symbol,
+            hookName: hookName,
+            hookIndex: currentIndex,
+            totalHooksForSymbol: hooks.length,
+          ),
+        );
 
-        print('[Synthesizer] Applied hook "$hookName" '
-            '(${currentIndex + 1}/${hooks.length}) for $symbol');
+        print(
+          '[Synthesizer] Applied hook "$hookName" '
+          '(${currentIndex + 1}/${hooks.length}) for $symbol',
+        );
       }
 
       stopwatch.stop();
@@ -792,10 +889,7 @@ class SynthesizerWorkflow {
             ? SynthesisTerminationReason.cancelled
             : SynthesisTerminationReason.maxIterations,
       );
-      _emit(SynthesizerCompleted(
-        iteration: iteration,
-        result: result,
-      ));
+      _emit(SynthesizerCompleted(iteration: iteration, result: result));
       return result;
     } finally {
       // Best-effort cleanup; control channel may already be disconnected
@@ -815,7 +909,9 @@ class SynthesizerWorkflow {
   /// prior reset/load cycles. Only accepts pauses after the engine confirms
   /// execution actually began.
   Future<PausedEvent?> _startAndWaitForPause({
-    required bool pauseOnUnhandled, String? vectorTableOffset, String? startFrom,
+    required bool pauseOnUnhandled,
+    String? vectorTableOffset,
+    String? startFrom,
     List<String>? endAt,
     List<String>? initCommands,
   }) async {
@@ -865,9 +961,7 @@ class SynthesizerWorkflow {
     }
 
     try {
-      return await completer.future.timeout(
-        const Duration(seconds: 30),
-      );
+      return await completer.future.timeout(const Duration(seconds: 30));
     } on TimeoutException {
       pauseSub.cancel();
       startedSub.cancel();
@@ -927,14 +1021,19 @@ class SynthesizerWorkflow {
       return await op().timeout(_kRenodeOpTimeout);
     } on TimeoutException {
       throw SynthesizerException(
-          'Renode "$what" did not respond within '
-          '${_kRenodeOpTimeout.inSeconds}s — engine unresponsive; '
-          'aborting run.');
+        'Renode "$what" did not respond within '
+        '${_kRenodeOpTimeout.inSeconds}s — engine unresponsive; '
+        'aborting run.',
+      );
     }
   }
 
-  Future<void> _loadFirmwareWithRetry(String baseImagePath, String elfPath,
-      {String? replContent, List<String> endpointCommands = const []}) async {
+  Future<void> _loadFirmwareWithRetry(
+    String baseImagePath,
+    String elfPath, {
+    String? replContent,
+    List<String> endpointCommands = const [],
+  }) async {
     const maxRetries = 3;
     const retryDelay = Duration(seconds: 2);
 
@@ -942,22 +1041,29 @@ class SynthesizerWorkflow {
     for (var attempt = 0; attempt < maxRetries; attempt++) {
       try {
         await _renodeOp(
-            'load',
-            () => emulationController.load(baseImagePath, elfPath,
-                replContent: replContent,
-                endpointCommands: endpointCommands));
+          'load',
+          () => emulationController.load(
+            baseImagePath,
+            elfPath,
+            replContent: replContent,
+            endpointCommands: endpointCommands,
+          ),
+        );
         return;
       } catch (e) {
         lastError = e;
         if (attempt < maxRetries - 1) {
-          print('[Synthesizer] Load failed, retrying in ${retryDelay.inSeconds}s...');
+          print(
+            '[Synthesizer] Load failed, retrying in ${retryDelay.inSeconds}s...',
+          );
           await Future.delayed(retryDelay);
         }
       }
     }
 
     throw SynthesizerException(
-        'Failed to load firmware after $maxRetries attempts: $lastError');
+      'Failed to load firmware after $maxRetries attempts: $lastError',
+    );
   }
 
   /// Generate a hook for [symbol] via the LLM, persist it as a
@@ -981,13 +1087,17 @@ class SynthesizerWorkflow {
     required PlatformFacts? platform,
   }) async {
     final modelTag = llmGenerator.client.model;
-    _emit(SynthesizerLlmGenerating(
-      iteration: iteration,
-      symbol: symbol,
-      modelTag: modelTag,
-    ));
-    print('[Synthesizer] LLM fallback for "$symbol" via $modelTag '
-        '(every DB candidate failed) …');
+    _emit(
+      SynthesizerLlmGenerating(
+        iteration: iteration,
+        symbol: symbol,
+        modelTag: modelTag,
+      ),
+    );
+    print(
+      '[Synthesizer] LLM fallback for "$symbol" via $modelTag '
+      '(every DB candidate failed) …',
+    );
 
     // Look up the signature — required input for the generator's
     // classifier short-circuit and its prompt's `## Signature` block.
@@ -1012,7 +1122,8 @@ class SynthesizerWorkflow {
     final buffer = StringBuffer();
     try {
       await for (final chunk in llmGenerator.generate(
-        userPrompt: 'Substitute for $symbol in emulation. The goal is '
+        userPrompt:
+            'Substitute for $symbol in emulation. The goal is '
             'to let the caller continue without generating unhandled '
             'memory accesses — NOT to reproduce what the real hardware '
             'would do.',
@@ -1025,21 +1136,25 @@ class SynthesizerWorkflow {
       }
     } catch (e) {
       print('[Synthesizer] LLM fallback failed for "$symbol": $e');
-      _emit(SynthesizerLlmFailed(
-        iteration: iteration,
-        symbol: symbol,
-        reason: '$e',
-      ));
+      _emit(
+        SynthesizerLlmFailed(
+          iteration: iteration,
+          symbol: symbol,
+          reason: '$e',
+        ),
+      );
       return null;
     }
     final body = buffer.toString().trim();
     if (body.isEmpty) {
       print('[Synthesizer] LLM returned empty body for "$symbol"');
-      _emit(SynthesizerLlmFailed(
-        iteration: iteration,
-        symbol: symbol,
-        reason: 'empty response',
-      ));
+      _emit(
+        SynthesizerLlmFailed(
+          iteration: iteration,
+          symbol: symbol,
+          reason: 'empty response',
+        ),
+      );
       return null;
     }
 
@@ -1073,14 +1188,18 @@ class SynthesizerWorkflow {
       // see the scope-handling plan §Per-creation-site policy.
       scope: symbol,
     );
-    _emit(SynthesizerLlmGenerated(
-      iteration: iteration,
-      symbol: symbol,
-      artifactId: artifactId,
-      fidelity: binding.fidelity,
-    ));
-    print('[Synthesizer] LLM fallback produced artifact $artifactId for '
-        '"$symbol" (${body.split('\n').length} lines)');
+    _emit(
+      SynthesizerLlmGenerated(
+        iteration: iteration,
+        symbol: symbol,
+        artifactId: artifactId,
+        fidelity: binding.fidelity,
+      ),
+    );
+    print(
+      '[Synthesizer] LLM fallback produced artifact $artifactId for '
+      '"$symbol" (${body.split('\n').length} lines)',
+    );
     return binding;
   }
 
@@ -1105,7 +1224,6 @@ class SynthesizerWorkflow {
     _eventController.close();
   }
 }
-
 
 /// Exception thrown when synthesizer operations fail.
 class SynthesizerException implements Exception {

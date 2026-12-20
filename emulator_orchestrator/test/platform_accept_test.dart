@@ -25,15 +25,17 @@ void main() {
 
   test('accept -> store -> materialize carries the peripheral to boot', () {
     var emu = Emulator.create(
-        name: 't', elfFilePath: '/dev/null', baseImagePath: '/dev/null');
+      name: 't',
+      elfFilePath: '/dev/null',
+      baseImagePath: '/dev/null',
+    );
 
     const discovered = PeripheralInstance(
       name: 'uart0',
       type: 'UART.CMSDK_APB_UART',
       attachment: PeripheralAttachment(addresses: [0x40004000]),
     );
-    final configs = defaultsFor(const {CommsClass.uart});
-    final withEp = withEndpoint(discovered, configs: configs);
+    final withEp = withEndpoint(discovered);
     expect(withEp.endpoint, isA<SocketBridgeEndpoint>());
 
     emu = emu.copyWith(
@@ -53,7 +55,10 @@ void main() {
 
   test('a project reloaded from .emu still boots its platform', () {
     var emu = Emulator.create(
-        name: 't', elfFilePath: '/dev/null', baseImagePath: '/dev/null');
+      name: 't',
+      elfFilePath: '/dev/null',
+      baseImagePath: '/dev/null',
+    );
     emu = emu.copyWith(
       platform: acceptInto(
         platform: emu.platform,
@@ -64,7 +69,6 @@ void main() {
               type: 'UART.CMSDK_APB_UART',
               attachment: PeripheralAttachment(addresses: [0x40004000]),
             ),
-            configs: defaultsFor(const {CommsClass.uart}),
           ),
         ],
         baseRepl: _base,
@@ -73,13 +77,18 @@ void main() {
     emu = storeRenderedPlatform(emulator: emu, baseReplText: _base);
 
     final reloaded = Emulator.fromJson(emu.toJson());
-    expect(reloaded.platform.peripherals, hasLength(1),
-        reason: 'platform survives the .emu round trip');
-    final boot =
-        materializePlatform(emulator: reloaded, baseReplText: _base);
+    expect(
+      reloaded.platform.peripherals,
+      hasLength(1),
+      reason: 'platform survives the .emu round trip',
+    );
+    final boot = materializePlatform(emulator: reloaded, baseReplText: _base);
     expect(boot.replText, contains('UART.CMSDK_APB_UART'));
-    expect(boot.endpointCommands, hasLength(2),
-        reason: 'endpoint survives the .emu round trip');
+    expect(
+      boot.endpointCommands,
+      hasLength(2),
+      reason: 'endpoint survives the .emu round trip',
+    );
   });
 }
 
@@ -88,16 +97,13 @@ void main() {
 /// refused to render it — a two-UART board could not be materialized at all.
 void _twoUartTests() {
   PeripheralInstance uart(String name) => PeripheralInstance(
-        name: name,
-        type: 'UART.CMSDK_APB_UART',
-        attachment: const PeripheralAttachment(addresses: [0x40004000]),
-      );
+    name: name,
+    type: 'UART.CMSDK_APB_UART',
+    attachment: const PeripheralAttachment(addresses: [0x40004000]),
+  );
 
   test('two UARTs get distinct ports', () {
-    final out = withEndpoints(
-      [uart('uart0'), uart('uart1')],
-      configs: defaultsFor(const {CommsClass.uart}),
-    );
+    final out = withEndpoints([uart('uart0'), uart('uart1')]);
     final ports = [
       for (final p in out) (p.endpoint! as SocketBridgeEndpoint).port,
     ];
@@ -106,109 +112,38 @@ void _twoUartTests() {
   });
 
   test('a new UART avoids a port the platform already uses', () {
-    final first = withEndpoints(
-      [uart('uart0')],
-      configs: defaultsFor(const {CommsClass.uart}),
+    final first = withEndpoints([uart('uart0')]);
+    final second = withEndpoints([
+      uart('uart1'),
+    ], existing: PlatformSpec(peripherals: first));
+    expect(
+      (second.single.endpoint! as SocketBridgeEndpoint).port,
+      isNot((first.single.endpoint! as SocketBridgeEndpoint).port),
     );
-    final second = withEndpoints(
-      [uart('uart1')],
-      configs: defaultsFor(const {CommsClass.uart}),
-      existing: PlatformSpec(peripherals: first),
-    );
-    expect((second.single.endpoint! as SocketBridgeEndpoint).port,
-        isNot((first.single.endpoint! as SocketBridgeEndpoint).port));
   });
 
-  test('rebasing moves every UART, keeping them distinct', () {
-    // The configured port used to be a seed consumed once at discovery, so
-    // editing it afterwards moved nothing while the panel showed the new
-    // number.
-    final platform = PlatformSpec(
-      peripherals: withEndpoints(
-        [uart('uart0'), uart('uart1')],
-        configs: defaultsFor(const {CommsClass.uart}),
-      ),
-    );
-
-    final moved = rebaseEndpointPorts(platform, CommsClass.uart, 1300);
-    final ports = [
-      for (final p in moved.peripherals)
-        (p.endpoint! as SocketBridgeEndpoint).port,
-    ];
-    expect(ports, [1300, 1301]);
-    expect(() => deriveEndpointCommands(moved), returnsNormally);
-  });
-
-  test('rebasing steps over a port another protocol holds', () {
-    const i2c = PeripheralInstance(
-      name: 'i2c0',
-      type: 'I2C.STM32F7_I2C',
-      attachment: PeripheralAttachment(addresses: [0x40005400]),
-      endpoint: SocketBridgeEndpoint(port: 1300, bridgeName: 'i2c0_term'),
-    );
-    final platform = PlatformSpec(peripherals: [
-      i2c,
-      ...withEndpoints(
-        [uart('uart0')],
-        configs: defaultsFor(const {CommsClass.uart}),
-      ),
-    ]);
-
-    final moved = rebaseEndpointPorts(platform, CommsClass.uart, 1300);
-    expect((moved.peripherals.first.endpoint! as SocketBridgeEndpoint).port,
-        1300,
-        reason: 'the I2C peripheral is not this protocol and must not move');
-    expect((moved.peripherals.last.endpoint! as SocketBridgeEndpoint).port,
-        1301);
-  });
-
-  test('rebasing keeps the bridge name, so the wiring still resolves', () {
-    final platform = PlatformSpec(
-      peripherals: withEndpoints(
-        [uart('uart0')],
-        configs: defaultsFor(const {CommsClass.uart}),
-      ),
-    );
-    final before = platform.peripherals.single.endpoint! as SocketBridgeEndpoint;
-    final after = rebaseEndpointPorts(platform, CommsClass.uart, 1400)
-        .peripherals
-        .single
-        .endpoint! as SocketBridgeEndpoint;
-    expect(after.bridgeName, before.bridgeName);
-    expect(after.port, 1400);
-  });
-
-  test('rebasing a protocol with no peripherals changes nothing', () {
-    final platform = PlatformSpec(
-      peripherals: withEndpoints(
-        [uart('uart0')],
-        configs: defaultsFor(const {CommsClass.uart}),
-      ),
-    );
-    expect(rebaseEndpointPorts(platform, CommsClass.i2c, 1300), platform);
-  });
+  // The `rebasing ...` tests that stood here went with
+  // `rebaseEndpointPorts`. A port is now edited one peripheral at a time,
+  // against the platform, because it lives on that peripheral's endpoint
+  // and nowhere else — there is no bus-wide base left to rebase from.
 
   test('two UARTs render without the duplicate-port refusal', () {
-    final out = withEndpoints(
-      [uart('uart0'), uart('uart1')],
-      configs: defaultsFor(const {CommsClass.uart}),
-    );
+    final out = withEndpoints([uart('uart0'), uart('uart1')]);
     expect(
       () => deriveEndpointCommands(PlatformSpec(peripherals: out)),
       returnsNormally,
     );
-    expect(deriveEndpointCommands(PlatformSpec(peripherals: out)),
-        hasLength(4));
+    expect(
+      deriveEndpointCommands(PlatformSpec(peripherals: out)),
+      hasLength(4),
+    );
   });
 
   test('a peripheral that already has an endpoint keeps it', () {
     final fixed = uart('uart0').copyWith(
       endpoint: const SocketBridgeEndpoint(port: 9999, bridgeName: 'mine'),
     );
-    final out = withEndpoints(
-      [fixed],
-      configs: defaultsFor(const {CommsClass.uart}),
-    );
+    final out = withEndpoints([fixed]);
     expect((out.single.endpoint! as SocketBridgeEndpoint).port, 9999);
   });
 }
@@ -221,27 +156,39 @@ void _reservedNameTests() {
       // `Error E00: Syntax error, Unexpected reset.; expected entry` and
       // rejects the whole platform, so every run died before loading.
       final proposal = proposeFor(
-        const MmioRegion(base: 0x1A00, accesses: [
-          MmioAccess(address: 0x1A00, symbol: 'reset_handler', isWrite: false),
-          MmioAccess(address: 0x1A04, symbol: 'reset_vector', isWrite: true),
-        ]),
+        const MmioRegion(
+          base: 0x1A00,
+          accesses: [
+            MmioAccess(
+              address: 0x1A00,
+              symbol: 'reset_handler',
+              isWrite: false,
+            ),
+            MmioAccess(address: 0x1A04, symbol: 'reset_vector', isWrite: true),
+          ],
+        ),
         const <CatalogEntry>[],
       );
-      expect(replReservedNames.contains(proposal.peripheral.name), isFalse,
-          reason: 'got "${proposal.peripheral.name}"');
+      expect(
+        replReservedNames.contains(proposal.peripheral.name),
+        isFalse,
+        reason: 'got "${proposal.peripheral.name}"',
+      );
     });
 
     test('rendering a reserved name is refused rather than emitted', () {
       expect(
         () => renderRepl(
           baseRepl: 'cpu: CPU.CortexM @ sysbus\n',
-          platform: const PlatformSpec(peripherals: [
-            PeripheralInstance(
-              name: 'reset',
-              type: 'Miscellaneous.OpenTitan_VerilatorSwTestStatus',
-              attachment: PeripheralAttachment(addresses: [0x1A00]),
-            ),
-          ]),
+          platform: const PlatformSpec(
+            peripherals: [
+              PeripheralInstance(
+                name: 'reset',
+                type: 'Miscellaneous.OpenTitan_VerilatorSwTestStatus',
+                attachment: PeripheralAttachment(addresses: [0x1A00]),
+              ),
+            ],
+          ),
         ),
         throwsArgumentError,
       );
@@ -276,8 +223,7 @@ uart: UART.Generic_UART @ sysbus
     });
 
     test('a size attribute sets the extent', () {
-      final flash = parseBaseReplRanges(base)
-          .firstWhere((r) => r.start == 0x0);
+      final flash = parseBaseReplRanges(base).firstWhere((r) => r.start == 0x0);
       expect(flash.end, 0x3FFFFF);
     });
 
@@ -288,8 +234,10 @@ uart: UART.Generic_UART @ sysbus
 
     test('a real peripheral address is not claimed', () {
       final ranges = parseBaseReplRanges(base);
-      expect(ranges.any((r) => r.start <= 0x40004000 && 0x40004000 <= r.end),
-          isFalse);
+      expect(
+        ranges.any((r) => r.start <= 0x40004000 && 0x40004000 <= r.end),
+        isFalse,
+      );
     });
 
     test('an entry with no size claims only its own base address', () {
@@ -299,8 +247,10 @@ uart: UART.Generic_UART @ sysbus
     });
 
     test('a platform with no addressed entries claims nothing', () {
-      expect(parseBaseReplRanges('uart: UART.Generic_UART @ sysbus\n'),
-          isEmpty);
+      expect(
+        parseBaseReplRanges('uart: UART.Generic_UART @ sysbus\n'),
+        isEmpty,
+      );
     });
   });
 }

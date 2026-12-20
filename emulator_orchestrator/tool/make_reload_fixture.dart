@@ -37,8 +37,10 @@ Future<void> main(List<String> args) async {
     engineLifecycle: engine.lifecycle,
     emulationController: engine.controller,
     callGraphSource: GhidraCallGraphSource(
-      signaturesService:
-          SignaturesService(db: db, ghidraInstaller: GhidraInstaller()),
+      signaturesService: SignaturesService(
+        db: db,
+        ghidraInstaller: GhidraInstaller(),
+      ),
       callGraphService: CallGraphService(db: db),
     ),
     traceSource: engine.traceSource,
@@ -53,7 +55,9 @@ Future<void> main(List<String> args) async {
   );
   final graph = await orchestrator.generateCallGraph(elfPath);
   final firmware = await ArtifactLibraryService(db).processElfFile(
-      elfFilePath: elfPath, symbolNames: graph.symbols.keys.toList());
+    elfFilePath: elfPath,
+    symbolNames: graph.symbols.keys.toList(),
+  );
 
   await orchestrator.engineLifecycle.start();
   await orchestrator.emulationController.connect();
@@ -64,28 +68,20 @@ Future<void> main(List<String> args) async {
     monitor: orchestrator.emulationController.execMonitor,
     takenNames: baseReplNames(baseText),
   );
-  final configs = resolveCommsConfigs(
-    classes: const {CommsClass.i2c, CommsClass.spi, CommsClass.uart},
-    overrides: {
-      CommsClass.uart: CommsProtocolConfig(port: uartPort, attached: true),
-    },
-  );
   emulator = emulator.copyWith(
-    commsConfigs: configs,
     platform: acceptInto(
       platform: emulator.platform,
-      peripherals: [
-        for (final p in report.settled)
-          withEndpoint(p.peripheral, configs: configs),
-      ],
+      peripherals: [for (final p in report.settled) withEndpoint(p.peripheral)],
       baseRepl: baseText,
     ),
   );
   emulator = storeRenderedPlatform(emulator: emulator, baseReplText: baseText);
   emulator = emulator.copyWith(emulatorPath: outPath);
   await EmulatorRepository().saveEmulator(emulator, outPath);
-  stdout.writeln('saved $outPath with '
-      '${emulator.platform.peripherals.length} peripheral(s)');
+  stdout.writeln(
+    'saved $outPath with '
+    '${emulator.platform.peripherals.length} peripheral(s)',
+  );
   for (final p in emulator.platform.peripherals) {
     stdout.writeln('  ${p.name}: ${p.type} endpoint=${p.endpoint}');
   }

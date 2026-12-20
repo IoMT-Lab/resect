@@ -1,4 +1,3 @@
-import 'package:emulator_orchestrator/data/models/comms_assignment.dart';
 import 'package:emulator_orchestrator/orchestrator/comms/comms_link_service.dart';
 import 'package:emulator_orchestrator/orchestrator/comms/comms_session.dart';
 import 'package:emulator_orchestrator/services/hooks/hook_catalog.dart';
@@ -21,9 +20,11 @@ final commsLinkServiceProvider = Provider<CommsLinkService>((ref) {
 /// Shared HookCatalog for hook-source generation. Constructing it once at app
 /// boot via the provider amortizes the hooks-dart `includeSystemModules()`
 /// call.
-final hookCatalogProvider = Provider<HookCatalog>((ref) => HookCatalog.system());
+final hookCatalogProvider = Provider<HookCatalog>(
+  (ref) => HookCatalog.system(),
+);
 
-/// Reconciles live links with the per-protocol config.
+/// Reconciles live links with the per-peripheral config.
 ///
 /// Attaching is session-scoped — `CommsSessionScope` does it around each
 /// synthesis / auto-tune run through the shared `startCommsSession`. What
@@ -32,8 +33,8 @@ final hookCatalogProvider = Provider<HookCatalog>((ref) => HookCatalog.system())
 /// the panel would keep reporting a connection to something nobody asked for.
 class CommsLinkController {
   CommsLinkController(this._ref) {
-    _ref.listen<Map<CommsClass, CommsProtocolConfig>>(
-      commsProtocolConfigProvider,
+    _ref.listen<Map<String, CommsDeviceConfig>>(
+      commsDeviceConfigProvider,
       _sync,
       fireImmediately: true,
     );
@@ -42,29 +43,31 @@ class CommsLinkController {
   final Ref _ref;
 
   Future<void> _sync(
-    Map<CommsClass, CommsProtocolConfig>? prev,
-    Map<CommsClass, CommsProtocolConfig> next,
+    Map<String, CommsDeviceConfig>? prev,
+    Map<String, CommsDeviceConfig> next,
   ) async {
     final service = _ref.read(commsLinkServiceProvider);
     final platform = _ref.read(currentEmulatorProvider)?.platform;
     if (platform == null) return;
 
     for (final p in platform.peripherals) {
-      final protocol = protocolOfType(p.type);
-      if (protocol == null) continue;
-      final nextCfg = next[protocol];
-      if (nextCfg == null) continue;
-      final prevCfg = prev?[protocol];
+      if (protocolOfType(p.type) == null) continue;
+      final nextCfg = next[p.name];
+      final prevCfg = prev?[p.name];
 
-      final settingsChanged = prevCfg != null &&
-          (prevCfg.port != nextCfg.port || prevCfg.handler != nextCfg.handler);
+      // The port is no longer compared here: it lives on the peripheral's
+      // endpoint, so a port change is a platform change, and the link is
+      // rebuilt by the run that reads the platform rather than by this.
+      final handlerChanged =
+          prevCfg != null && prevCfg.handler != nextCfg?.handler;
 
-      if (!nextCfg.attached || settingsChanged) {
+      if (!(nextCfg?.attached ?? false) || handlerChanged) {
         await service.detach(p.name);
       }
     }
   }
 }
 
-final commsLinkControllerProvider =
-    Provider<CommsLinkController>(CommsLinkController.new);
+final commsLinkControllerProvider = Provider<CommsLinkController>(
+  CommsLinkController.new,
+);

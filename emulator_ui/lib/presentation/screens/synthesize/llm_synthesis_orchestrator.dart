@@ -25,8 +25,9 @@ import 'ui_review_policy.dart';
 /// currently rendering inline (null = no active/undismissed session).
 /// Set by the Auto-tune launch flow; cleared (and the orchestrator
 /// disposed) by the panel's Close button.
-final autoTuneOrchestratorProvider =
-    StateProvider<LlmSynthesisOrchestrator?>((ref) => null);
+final autoTuneOrchestratorProvider = StateProvider<LlmSynthesisOrchestrator?>(
+  (ref) => null,
+);
 
 /// Resolve the call graph an auto-tune session may reason over: the one
 /// belonging to the firmware the open project emulates
@@ -53,8 +54,9 @@ Future<CallGraph> resolveSessionCallGraph(ProviderContainer container) async {
         container.read(emulationOrchestratorProvider).generateCallGraph(path),
   );
   if (!identical(callGraph, emulator.cachedCallGraph)) {
-    container.read(currentEmulatorProvider.notifier).state =
-        emulator.copyWith(cachedCallGraph: callGraph);
+    container.read(currentEmulatorProvider.notifier).state = emulator.copyWith(
+      cachedCallGraph: callGraph,
+    );
   }
   return callGraph;
 }
@@ -140,8 +142,9 @@ class LlmSynthesisOrchestrator extends ChangeNotifier {
     final emulatorPath = emulator.emulatorPath;
     if (emulatorPath == null) {
       throw StateError(
-          'Save the project before starting auto-tune so snapshots '
-          'persist.');
+        'Save the project before starting auto-tune so snapshots '
+        'persist.',
+      );
     }
 
     // Session inputs the engine needs up front. The call graph must be
@@ -170,7 +173,8 @@ class LlmSynthesisOrchestrator extends ChangeNotifier {
     // Baseline seeding: skip the round-0 synthesis when the project
     // already holds a fresh result (its runId isn't snapshotted yet).
     final lastSnapshot = emulator.latestSnapshot;
-    final needsBaseline = lastSnapshot == null ||
+    final needsBaseline =
+        lastSnapshot == null ||
         emulator.synthesisResult?.manifest?.synthesizerRunId !=
             lastSnapshot.synthesizerRunId;
     final seedBaseline = needsBaseline ? null : emulator.synthesisResult;
@@ -180,31 +184,34 @@ class LlmSynthesisOrchestrator extends ChangeNotifier {
     // try/finally around the whole autotune run).
     final comms = await CommsSessionScope.acquire(
       emulator: emulator,
-      tabConfigs: container.read(commsProtocolConfigProvider),
+      tabConfigs: container.read(commsDeviceConfigProvider),
       links: container.read(commsLinkServiceProvider),
     );
 
     try {
       final symbolGroups =
-          SymbolGroupClassifier(catalog: container.read(hookCatalogProvider))
-              .classify(
-        callGraph.symbols.keys,
-        // Symbols driving a bus with a host device attached are covered by
-        // their peripheral; grouping would stub them and cut the firmware's
-        // driver off from it.
-        exclude: <String>{
-          for (final e in emulator.commsAssignments.entries)
-            if (comms.configs[e.value.protocol]?.attached ?? false) e.key,
-        },
-      );
+          SymbolGroupClassifier(
+            catalog: container.read(hookCatalogProvider),
+          ).classify(
+            callGraph.symbols.keys,
+            // Symbols driving a bus with a host device attached are covered by
+            // their peripheral; grouping would stub them and cut the firmware's
+            // driver off from it.
+            exclude: <String>{
+              for (final e in emulator.commsAssignments.entries)
+                if (comms.configs[e.value.protocol]?.attached ?? false) e.key,
+            },
+          );
 
       // Report files — the identical set a CLI session writes, in the
       // identical location. Manifests are not double-written: the
       // SynthesisController already writes manifests/<run_id>.json.
       final startedAt = DateTime.now();
       final projectDir = File(emulatorPath).parent.path;
-      final reportDir = Directory('$projectDir/autotune_reports/'
-          '${startedAt.toIso8601String().replaceAll(':', '-')}');
+      final reportDir = Directory(
+        '$projectDir/autotune_reports/'
+        '${startedAt.toIso8601String().replaceAll(':', '-')}',
+      );
       // A fresh session replaces whatever the session view was showing
       // (a previous live run or a disk-hydrated one).
       container
@@ -214,8 +221,9 @@ class LlmSynthesisOrchestrator extends ChangeNotifier {
         reportDir: reportDir,
         callGraph: callGraph,
         startedAt: startedAt,
-        artifactLabels:
-            await artifactLabelsFor(container.read(artifactDatabaseProvider)),
+        artifactLabels: await artifactLabelsFor(
+          container.read(artifactDatabaseProvider),
+        ),
         color: false,
         log: debugPrint,
       );
@@ -274,49 +282,54 @@ class LlmSynthesisOrchestrator extends ChangeNotifier {
   /// default) runs every round from the overlay set alone; warm start
   /// carries the previous round's resolved hooks forward.
   RunSynthesis _makeRunSynthesis(
-          AutoTuneConfig config, CommsSessionScope comms) =>
-      (overlays, round) async {
-      final emulator = container.read(currentEmulatorProvider);
-      if (emulator == null) return null;
+    AutoTuneConfig config,
+    CommsSessionScope comms,
+  ) => (overlays, round) async {
+    final emulator = container.read(currentEmulatorProvider);
+    if (emulator == null) return null;
 
-      // Pre-run mirror: providers must reflect the engine's overlay
-      // state before startSynthesis reads them. Group overrides have
-      // no shadow provider — they ride the Emulator.
-      container.read(hookOverridesProvider.notifier).state =
-          Map<String, int>.from(overlays.hookOverrides);
-      container.read(hookOverrideScopesProvider.notifier).state =
-          Map<String, String>.from(overlays.hookOverrideScopes);
-      container.read(hookPreferencesProvider.notifier).state =
-          Map<String, int>.from(overlays.hookPreferences);
-      container.read(hookBindingsProvider.notifier).state =
-          Map.from(overlays.hookBindings);
-      container.read(synthesisMaxIterationsProvider.notifier).state =
-          overlays.iterationCap;
-      final withGroups =
-          emulator.copyWith(groupOverrides: Map.from(overlays.groupOverrides));
-      container.read(currentEmulatorProvider.notifier).state = withGroups;
+    // Pre-run mirror: providers must reflect the engine's overlay
+    // state before startSynthesis reads them. Group overrides have
+    // no shadow provider — they ride the Emulator.
+    container.read(hookOverridesProvider.notifier).state =
+        Map<String, int>.from(overlays.hookOverrides);
+    container.read(hookOverrideScopesProvider.notifier).state =
+        Map<String, String>.from(overlays.hookOverrideScopes);
+    container.read(hookPreferencesProvider.notifier).state =
+        Map<String, int>.from(overlays.hookPreferences);
+    container.read(hookBindingsProvider.notifier).state = Map.from(
+      overlays.hookBindings,
+    );
+    container.read(synthesisMaxIterationsProvider.notifier).state =
+        overlays.iterationCap;
+    final withGroups = emulator.copyWith(
+      groupOverrides: Map.from(overlays.groupOverrides),
+    );
+    container.read(currentEmulatorProvider.notifier).state = withGroups;
 
-      try {
-        await container.read(synthesisControllerProvider).startSynthesis(
-              withGroups,
-              resolvedHooks: config.warmStart ? _carriedHooks : const {},
-              commsSession: comms,
-              persistResolvedHooks: config.warmStart,
-            );
-      } catch (e) {
-        debugPrint('[AutoTune] synthesis failed in round $round: $e');
-        return null;
-      }
-      // Yield once so the SynthesisController's stream listener has a
-      // chance to enrich + publish synthesisResultProvider before we
-      // read it back.
-      await Future<void>.delayed(Duration.zero);
-      final result = container.read(synthesisResultProvider);
-      if (config.warmStart && result != null) {
-        _carriedHooks = result.resolvedHookCode;
-      }
-      return result;
-    };
+    try {
+      await container
+          .read(synthesisControllerProvider)
+          .startSynthesis(
+            withGroups,
+            resolvedHooks: config.warmStart ? _carriedHooks : const {},
+            commsSession: comms,
+            persistResolvedHooks: config.warmStart,
+          );
+    } catch (e) {
+      debugPrint('[AutoTune] synthesis failed in round $round: $e');
+      return null;
+    }
+    // Yield once so the SynthesisController's stream listener has a
+    // chance to enrich + publish synthesisResultProvider before we
+    // read it back.
+    await Future<void>.delayed(Duration.zero);
+    final result = container.read(synthesisResultProvider);
+    if (config.warmStart && result != null) {
+      _carriedHooks = result.resolvedHookCode;
+    }
+    return result;
+  };
 
   // -- Modal-facing methods, delegated to the policy/engine -------------------
 

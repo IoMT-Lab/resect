@@ -18,6 +18,9 @@ import 'package:emulator_orchestrator/data/models/synthesis_manifest.dart'
 import 'package:emulator_orchestrator/data/models/synthesizer_result.dart';
 import 'package:emulator_orchestrator/data/models/trace_activity_event.dart';
 import 'package:emulator_orchestrator/data/repositories/emulator_repository.dart';
+import 'package:emulator_orchestrator/data/models/platform_spec.dart';
+import 'package:emulator_orchestrator/orchestrator/comms/comms_session.dart'
+    show protocolOfType;
 import 'package:emulator_orchestrator/orchestrator/emulation_orchestrator.dart';
 import 'package:emulator_orchestrator/orchestrator/engine/call_graph_source.dart';
 import 'package:emulator_orchestrator/orchestrator/engine/dart/dart_engine.dart';
@@ -43,7 +46,6 @@ import 'package:emulator_orchestrator/services/rag/rag_index.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'autosave_provider.dart';
-import 'comms_bus_provider.dart';
 import 'comms_classification_provider.dart';
 import 'comms_config_providers.dart';
 import 'config_providers.dart';
@@ -113,7 +115,9 @@ final traceActivitySidebarExpandedProvider = StateProvider<bool>((ref) => true);
 
 /// Provider for trace activity events list.
 /// Includes filtered function traces AND lifecycle events (pause/resume/reset).
-final traceActivityEventsProvider = StateProvider<List<TraceActivityEvent>>((ref) => []);
+final traceActivityEventsProvider = StateProvider<List<TraceActivityEvent>>(
+  (ref) => [],
+);
 
 /// Provider for the latest pause event details (for banner display).
 final latestPauseEventProvider = StateProvider<PausedEvent?>((ref) => null);
@@ -123,23 +127,22 @@ final latestPauseEventProvider = StateProvider<PausedEvent?>((ref) => null);
 // ============================================================================
 
 /// The five top-level tabs in the Resect shell, in display order.
-enum ResectTab {
-  library,
-  callGraph,
-  comms,
-  synthesize,
-  publish,
-}
+enum ResectTab { library, callGraph, comms, synthesize, publish }
 
 extension ResectTabLabel on ResectTab {
   /// Display label shown in the top tab strip (rendered uppercase).
   String get label {
     switch (this) {
-      case ResectTab.library: return 'Library';
-      case ResectTab.callGraph: return 'Call Graph';
-      case ResectTab.comms: return 'Comms';
-      case ResectTab.synthesize: return 'Synthesize';
-      case ResectTab.publish: return 'Publish';
+      case ResectTab.library:
+        return 'Library';
+      case ResectTab.callGraph:
+        return 'Call Graph';
+      case ResectTab.comms:
+        return 'Comms';
+      case ResectTab.synthesize:
+        return 'Synthesize';
+      case ResectTab.publish:
+        return 'Publish';
     }
   }
 }
@@ -159,16 +162,19 @@ enum TabReadiness { active, ready, notReady }
 ///
 /// Tabs are never navigationally gated — the user can always switch — but
 /// the strip dims labels whose prerequisites aren't met.
-final tabReadinessProvider = Provider.family<TabReadiness, ResectTab>((ref, tab) {
+final tabReadinessProvider = Provider.family<TabReadiness, ResectTab>((
+  ref,
+  tab,
+) {
   final active = ref.watch(activeTabProvider);
   if (active == tab) return TabReadiness.active;
 
   final hasEmulator = ref.watch(currentEmulatorProvider) != null;
-  final hasCallGraph = ref.watch(callgraphProvider).maybeWhen(
-        data: (cg) => cg != null,
-        orElse: () => false,
-      );
-  final hasResolvedWork = ref.watch(hookedSymbolsProvider).isNotEmpty ||
+  final hasCallGraph = ref
+      .watch(callgraphProvider)
+      .maybeWhen(data: (cg) => cg != null, orElse: () => false);
+  final hasResolvedWork =
+      ref.watch(hookedSymbolsProvider).isNotEmpty ||
       ref.watch(currentEmulatorProvider)?.hooks.isNotEmpty == true;
 
   switch (tab) {
@@ -185,7 +191,7 @@ final tabReadinessProvider = Provider.family<TabReadiness, ResectTab>((ref, tab)
       final commsEnabled = ref.watch(moduleEnabledProvider('MODULE_COMMS_BUS'));
       final hasAssignments =
           ref.watch(currentEmulatorProvider)?.commsAssignments.isNotEmpty ??
-              false;
+          false;
       return (hasCallGraph && (commsEnabled || hasAssignments))
           ? TabReadiness.ready
           : TabReadiness.notReady;
@@ -201,7 +207,9 @@ final tabReadinessProvider = Provider.family<TabReadiness, ResectTab>((ref, tab)
 // ============================================================================
 
 /// Provider for current emulation state.
-final emulationStateProvider = StateProvider<EmulationState>((ref) => EmulationState.stopped);
+final emulationStateProvider = StateProvider<EmulationState>(
+  (ref) => EmulationState.stopped,
+);
 
 /// Provider for tracking which symbols have been executed during emulation.
 ///
@@ -239,7 +247,8 @@ class SynthesisProgress {
   final bool success;
 
   const SynthesisProgress({
-    required this.countdownStart, this.iteration = 0,
+    required this.countdownStart,
+    this.iteration = 0,
     this.hooksApplied = 0,
     this.currentSymbol = '',
     this.status = 'Starting...',
@@ -258,24 +267,28 @@ class SynthesisProgress {
     bool? complete,
     bool? success,
   }) => SynthesisProgress(
-      iteration: iteration ?? this.iteration,
-      hooksApplied: hooksApplied ?? this.hooksApplied,
-      currentSymbol: currentSymbol ?? this.currentSymbol,
-      status: status ?? this.status,
-      countdownStart: countdownStart ?? this.countdownStart,
-      llmActive: llmActive ?? this.llmActive,
-      complete: complete ?? this.complete,
-      success: success ?? this.success,
-    );
+    iteration: iteration ?? this.iteration,
+    hooksApplied: hooksApplied ?? this.hooksApplied,
+    currentSymbol: currentSymbol ?? this.currentSymbol,
+    status: status ?? this.status,
+    countdownStart: countdownStart ?? this.countdownStart,
+    llmActive: llmActive ?? this.llmActive,
+    complete: complete ?? this.complete,
+    success: success ?? this.success,
+  );
 }
 
-final synthesisProgressProvider = StateProvider<SynthesisProgress?>((ref) => null);
+final synthesisProgressProvider = StateProvider<SynthesisProgress?>(
+  (ref) => null,
+);
 
 /// Stores the full SynthesizerResult after synthesis completes.
 ///
 /// Used by the synthesis report overlay to display the summary and
 /// provide export options. Null when no result is available.
-final synthesisResultProvider = StateProvider<SynthesizerResult?>((ref) => null);
+final synthesisResultProvider = StateProvider<SynthesizerResult?>(
+  (ref) => null,
+);
 
 /// Symbols reachable from the firmware's entry points via the
 /// statically-extracted call graph (forward BFS over `calledSymbols`
@@ -291,10 +304,10 @@ final synthesisResultProvider = StateProvider<SynthesizerResult?>((ref) => null)
 final reachableSymbolsProvider = Provider<Set<String>>((ref) {
   final callGraph = ref.watch(callgraphProvider).valueOrNull;
   if (callGraph == null) return const {};
-  return FidelityCalculator.reachableFromEntries(
-    callGraph,
-    const ['Reset_Handler', 'main'],
-  );
+  return FidelityCalculator.reachableFromEntries(callGraph, const [
+    'Reset_Handler',
+    'main',
+  ]);
 });
 
 /// The current synthesis result's manifest metrics — the ONE fidelity
@@ -312,7 +325,9 @@ final manifestMetricsProvider = Provider<ManifestMetrics?>(
 /// Provider for the EmulatorRepository singleton.
 ///
 /// Handles all emulator file I/O operations.
-final emulatorRepositoryProvider = Provider<EmulatorRepository>((ref) => EmulatorRepository());
+final emulatorRepositoryProvider = Provider<EmulatorRepository>(
+  (ref) => EmulatorRepository(),
+);
 
 // ============================================================================
 // ORCHESTRATOR PROVIDER
@@ -360,13 +375,16 @@ final emulationOrchestratorProvider = Provider<EmulationOrchestrator>((ref) {
     } else if (event is EmulatorChangedEvent) {
       ref.read(currentEmulatorProvider.notifier).state = event.emulator;
       if (event.emulator?.elfFilePath != null) {
-        ref.read(selectedElfPathProvider.notifier).state = event.emulator!.elfFilePath;
+        ref.read(selectedElfPathProvider.notifier).state =
+            event.emulator!.elfFilePath;
       }
       // Restore persisted hook preferences, overrides, and resolved hooks
-      ref.read(hookPreferencesProvider.notifier).state =
-          Map<String, int>.from(event.emulator?.hookPreferences ?? {});
-      ref.read(hookOverridesProvider.notifier).state =
-          Map<String, int>.from(event.emulator?.hookOverrides ?? {});
+      ref.read(hookPreferencesProvider.notifier).state = Map<String, int>.from(
+        event.emulator?.hookPreferences ?? {},
+      );
+      ref.read(hookOverridesProvider.notifier).state = Map<String, int>.from(
+        event.emulator?.hookOverrides ?? {},
+      );
       ref.read(hookOverrideScopesProvider.notifier).state =
           Map<String, String>.from(event.emulator?.hookOverrideScopes ?? {});
       ref.read(hookBindingsProvider.notifier).state =
@@ -377,9 +395,9 @@ final emulationOrchestratorProvider = Provider<EmulationOrchestrator>((ref) {
       // reconstructed without re-running (see also library_actions.openEmulator).
       ref.read(autosaveControllerProvider).restoreArtifacts(event.emulator);
     } else if (event is SymbolExecutedEvent && event.isEntry) {
-      ref.read(executedSymbolsProvider.notifier).update((state) =>
-        {...state, event.symbol}
-      );
+      ref
+          .read(executedSymbolsProvider.notifier)
+          .update((state) => {...state, event.symbol});
     } else if (event is EmulatorSavedEvent) {
       ref.read(emulatorDirtyProvider.notifier).state = false;
     }
@@ -413,14 +431,17 @@ final emulatorDirtyProvider = StateProvider<bool>((ref) => false);
 /// Loaded from the on-disk recents file the first time it's read; consumers
 /// should `ref.invalidate(recentEmulatorsProvider)` after any open/save so
 /// the list reflects the latest activity.
-final recentEmulatorsProvider = FutureProvider<List<RecentEmulator>>((ref) async => ref.watch(emulatorRepositoryProvider).getRecentEmulators());
+final recentEmulatorsProvider = FutureProvider<List<RecentEmulator>>(
+  (ref) async => ref.watch(emulatorRepositoryProvider).getRecentEmulators(),
+);
 
 /// Snapshot of the per-project RAG index state — last-built time,
 /// chunk counts, staleness flag, in-progress phase. Surfaced in the
 /// Library tab's RAG INDEX card. Updated by [ragIndexProvider]'s
 /// rebuild / status-refresh actions.
-final ragIndexStatusProvider =
-    StateProvider<RagIndexStatus>((ref) => RagIndexStatus.empty);
+final ragIndexStatusProvider = StateProvider<RagIndexStatus>(
+  (ref) => RagIndexStatus.empty,
+);
 
 /// Local Ollama HTTP client built from the user's resect.config. Disposed
 /// when the host/model change or the app closes. The model tag is read
@@ -471,29 +492,25 @@ final recommendationServiceProvider = Provider<RecommendationService>((ref) {
 /// `AutosaveController.restoreArtifacts`; written by the Generate
 /// button in the Last Run card. Null when no insight has been
 /// generated for the current project.
-final lastRunInsightProvider =
-    StateProvider<LastRunInsight?>((ref) => null);
+final lastRunInsightProvider = StateProvider<LastRunInsight?>((ref) => null);
 
 /// Toggles while the LLM call is in flight so the recommendation
 /// panel can render a streaming indicator. Set true when the Generate
 /// button is pressed, false when the stream ends or is cancelled.
-final lastRunInsightGeneratingProvider =
-    StateProvider<bool>((ref) => false);
+final lastRunInsightGeneratingProvider = StateProvider<bool>((ref) => false);
 
 /// In-flight buffer of streamed response tokens for the recommendation
 /// panel. Lives in a provider so multiple widgets (panel body + a
 /// future debug surface) can subscribe; cleared back to empty when
 /// the stream ends or is cancelled.
-final lastRunInsightStreamBufferProvider =
-    StateProvider<String>((ref) => '');
+final lastRunInsightStreamBufferProvider = StateProvider<String>((ref) => '');
 
 /// In-flight buffer of the model's reasoning trace (the `thinking`
 /// channel from Ollama) for the recommendation panel. Surfaced in a
 /// dimmed pane above the response buffer while the LLM is running.
 /// Cleared alongside [lastRunInsightStreamBufferProvider] on stream
 /// end/cancel.
-final lastRunInsightThinkingBufferProvider =
-    StateProvider<String>((ref) => '');
+final lastRunInsightThinkingBufferProvider = StateProvider<String>((ref) => '');
 
 /// Per-project RAG index. Null until an emulator is loaded with a
 /// project directory on disk (unsaved projects don't get one).
@@ -543,7 +560,8 @@ final chipIdentityProvider = Provider<ChipIdentity?>((ref) {
 
 /// Shared corpus service (façade over detection/fetch/retrieval).
 final corpusServiceProvider = Provider<CorpusService>(
-    (ref) => CorpusService(client: ref.watch(llmClientProvider)));
+  (ref) => CorpusService(client: ref.watch(llmClientProvider)),
+);
 
 /// Bumped after a fetch completes to invalidate corpus-status reads.
 final corpusRefreshProvider = StateProvider<int>((ref) => 0);
@@ -631,8 +649,8 @@ final callGraphServiceProvider = Provider<CallGraphService>(
 /// live swap would require tearing it down anyway.)
 final callGraphSourceProvider = Provider<CallGraphSource>((ref) {
   final ghidraEnabled = ref.watch(moduleEnabledProvider('MODULE_GHIDRA'));
-  final ghidraDir =
-      (ref.watch(systemConfigProvider).values['GHIDRA_DIR'] ?? '').trim();
+  final ghidraDir = (ref.watch(systemConfigProvider).values['GHIDRA_DIR'] ?? '')
+      .trim();
   if (ghidraEnabled && ghidraDir.isNotEmpty) {
     return GhidraCallGraphSource(
       signaturesService: ref.watch(signaturesServiceProvider),
@@ -652,8 +670,10 @@ final callGraphSourceProvider = Provider<CallGraphSource>((ref) {
 /// Cache-only — never triggers a Ghidra subprocess. The caller
 /// (likely a Library-tab action or background job) is responsible
 /// for kicking off `SignaturesService.extractFor` when needed.
-final signatureForProvider =
-    FutureProvider.family<FunctionSignature?, String>((ref, symbolName) async {
+final signatureForProvider = FutureProvider.family<FunctionSignature?, String>((
+  ref,
+  symbolName,
+) async {
   final emulator = ref.watch(currentEmulatorProvider);
   if (emulator == null) return null;
   final firmware = ref.watch(artifactProcessingProvider).valueOrNull;
@@ -688,8 +708,9 @@ final artifactLibraryServiceProvider = Provider<ArtifactLibraryService>((ref) {
 /// Singleton harness for running a hook against a minimal Renode
 /// machine. Used by the Hook DB dialog's ▶ Test button. See
 /// [HookTestHarness] for behavior.
-final hookTestHarnessProvider =
-    Provider<HookTestHarness>((ref) => HookTestHarness());
+final hookTestHarnessProvider = Provider<HookTestHarness>(
+  (ref) => HookTestHarness(),
+);
 
 /// Provider that automatically processes the current ELF file through
 /// the artifact library when a call graph is generated.
@@ -719,10 +740,7 @@ final artifactProcessingProvider = FutureProvider<FirmwareRecord?>((ref) async {
   final symbolNames = callGraph.symbols.keys.toList();
 
   // Process the ELF file (hash → lookup → register if new)
-  return service.processElfFile(
-    elfFilePath: elfPath,
-    symbolNames: symbolNames,
-  );
+  return service.processElfFile(elfFilePath: elfPath, symbolNames: symbolNames);
 });
 
 // ============================================================================
@@ -735,8 +753,7 @@ final artifactProcessingProvider = FutureProvider<FirmwareRecord?>((ref) async {
 /// global template + every user-authored artifact targeted at this
 /// firmware. Used by the Hook Database Viewer dialog. Invalidate after
 /// add/delete/reseed to refresh.
-final allHooksForFirmwareProvider =
-    FutureProvider<List<Artifact>>((ref) async {
+final allHooksForFirmwareProvider = FutureProvider<List<Artifact>>((ref) async {
   final firmwareRecord = ref.watch(artifactProcessingProvider).valueOrNull;
   if (firmwareRecord == null) return [];
 
@@ -749,7 +766,9 @@ final allHooksForFirmwareProvider =
 /// Watches selectedSymbolProvider and artifactProcessingProvider so it
 /// automatically refetches when the user clicks a different node or
 /// when firmware is first processed.
-final hooksForSelectedSymbolProvider = FutureProvider<List<Artifact>>((ref) async {
+final hooksForSelectedSymbolProvider = FutureProvider<List<Artifact>>((
+  ref,
+) async {
   final selectedSymbol = ref.watch(selectedSymbolProvider);
   final firmwareRecord = ref.watch(artifactProcessingProvider).valueOrNull;
 
@@ -780,8 +799,9 @@ final hookOverridesProvider = StateProvider<Map<String, int>>((ref) => {});
 /// so it lands in the unscoped Python global namespace. Stateful hook
 /// builders (read/write/increment) need a non-empty scope to coordinate
 /// across symbols.
-final hookOverrideScopesProvider =
-    StateProvider<Map<String, String>>((ref) => {});
+final hookOverrideScopesProvider = StateProvider<Map<String, String>>(
+  (ref) => {},
+);
 
 /// Per-symbol compatibility bindings: symbol name → [HookBinding].
 ///
@@ -798,8 +818,9 @@ final hookOverrideScopesProvider =
 /// radiant-inventing-dream plan), and back-filled at fidelity 1.0 for
 /// any user-authored Replacement that already has a matching override
 /// on project open.
-final hookBindingsProvider =
-    StateProvider<Map<String, HookBinding>>((ref) => {});
+final hookBindingsProvider = StateProvider<Map<String, HookBinding>>(
+  (ref) => {},
+);
 
 /// Synthesizer's per-run iteration cap. 500, matching the CLI's
 /// `--max-iterations` default — the surfaces must agree or cold-library
@@ -841,10 +862,19 @@ final hookDecisionStateProvider = Provider<HookDecisionState?>((ref) {
     // shadow today — pass through.
   );
 
-  final commsConfig = ref.watch(commsProtocolConfigProvider);
+  // The projection is per protocol, the configuration is per peripheral: a
+  // bus counts as served when one of its peripherals has a device asked for,
+  // and reports that peripheral's port. Derived from the platform rather than
+  // from the config alone, so a bus whose peripherals have no endpoint — I2C
+  // and SPI today — cannot claim to be served by a device that could not
+  // attach to anything.
+  final deviceConfigs = ref.watch(commsDeviceConfigProvider);
   final commsConfigsForBuilder = <CommsClass, CommsProtocolStatus>{
-    for (final entry in commsConfig.entries)
-      entry.key: (attached: entry.value.attached, port: entry.value.port),
+    for (final p in live.platform.peripherals)
+      if (protocolOfType(p.type) case final protocol?)
+        if (p.endpoint case final SocketBridgeEndpoint endpoint)
+          if (deviceConfigs[p.name]?.attached ?? false)
+            protocol: (attached: true, port: endpoint.port),
   };
 
   return buildHookDecisionState(
@@ -861,7 +891,9 @@ final hookDecisionStateProvider = Provider<HookDecisionState?>((ref) {
 /// Provider for the SynthesizerWorkflow.
 ///
 /// Exposes the synthesizer from the orchestrator for future UI integration.
-final synthesizerWorkflowProvider = Provider<SynthesizerWorkflow>((ref) => ref.watch(emulationOrchestratorProvider).synthesizerWorkflow);
+final synthesizerWorkflowProvider = Provider<SynthesizerWorkflow>(
+  (ref) => ref.watch(emulationOrchestratorProvider).synthesizerWorkflow,
+);
 
 // ============================================================================
 // API SERVER PROVIDER
@@ -871,11 +903,13 @@ final synthesizerWorkflowProvider = Provider<SynthesizerWorkflow>((ref) => ref.w
 ///
 /// Creates an ApiServer wrapping the orchestrator for programmatic access.
 /// The server must be started explicitly by calling `serve()`.
-final apiServerProvider = Provider<ApiServer>((ref) => ApiServer(
+final apiServerProvider = Provider<ApiServer>(
+  (ref) => ApiServer(
     orchestrator: ref.watch(emulationOrchestratorProvider),
     callGraphSource: ref.watch(dartEngineProvider).callGraphSource,
     artifactLibraryService: ref.watch(artifactLibraryServiceProvider),
-  ));
+  ),
+);
 
 // =============================================================================
 // VAGRANT CI/CD TEST STATE
@@ -899,12 +933,11 @@ class VagrantTestStepState {
   VagrantTestStepState copyWith({
     VagrantStepStatus? status,
     List<String>? logs,
-  }) =>
-      VagrantTestStepState(
-        id: id,
-        status: status ?? this.status,
-        logs: logs ?? this.logs,
-      );
+  }) => VagrantTestStepState(
+    id: id,
+    status: status ?? this.status,
+    logs: logs ?? this.logs,
+  );
 }
 
 /// State of the entire Vagrant CI/CD test run.
@@ -919,23 +952,23 @@ class VagrantTestState {
     this.isRunning = false,
     this.complete = false,
     this.passed,
-  }) : steps = steps ??
-            VagrantTestStepId.values
-                .map((id) => VagrantTestStepState(id: id))
-                .toList();
+  }) : steps =
+           steps ??
+           VagrantTestStepId.values
+               .map((id) => VagrantTestStepState(id: id))
+               .toList();
 
   VagrantTestState copyWith({
     List<VagrantTestStepState>? steps,
     bool? isRunning,
     bool? complete,
     bool? passed,
-  }) =>
-      VagrantTestState(
-        steps: steps ?? this.steps,
-        isRunning: isRunning ?? this.isRunning,
-        complete: complete ?? this.complete,
-        passed: passed ?? this.passed,
-      );
+  }) => VagrantTestState(
+    steps: steps ?? this.steps,
+    isRunning: isRunning ?? this.isRunning,
+    complete: complete ?? this.complete,
+    passed: passed ?? this.passed,
+  );
 
   VagrantTestState withStepUpdate(
     VagrantTestStepId id,
@@ -947,5 +980,6 @@ class VagrantTestState {
 }
 
 /// Live state of the Vagrant CI/CD test panel.
-final vagrantTestStateProvider =
-    StateProvider<VagrantTestState>((ref) => VagrantTestState());
+final vagrantTestStateProvider = StateProvider<VagrantTestState>(
+  (ref) => VagrantTestState(),
+);
