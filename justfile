@@ -3,7 +3,7 @@ set shell := ["bash", "-c"]
 
 export OLLAMA_VER := '0.34.4'
 export RENODE_VER := '1.16.1-f47391a4'
-export RESECT_VER := '0.4.0'
+export RESECT_VER := '0.5.0'
 
 export HOST_UID := `id -u`
 export HOST_GID := `id -g`
